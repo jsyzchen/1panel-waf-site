@@ -1,0 +1,17 @@
+services:
+  1panel-waf-site:
+    build: .
+    image: 1panel-waf-site:latest
+    container_name: 1panel-waf-site-demo
+    ports:
+      - "${WAF_PORT:-8080}:8080"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      WAF_DB_DIR: /data/db
+      WAF_SITES_DIR: /sites
+    volumes:
+      - ./demo/data:/data
+      - ./demo/data/sites:/sites
+
+# 演示数据（scripts/gen_demo_db.py 生成），从仓库根目录执行:
+#   docker compose -f docker-compose.demo.yml up -d --build

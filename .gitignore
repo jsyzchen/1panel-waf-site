@@ -1,0 +1,10 @@
+.gomodcache/
+.gocache/
+.gopath/
+.chrome-profile/
+bin/
+.env
+*.log
+.idea/
+.vscode/
+**/.DS_Store

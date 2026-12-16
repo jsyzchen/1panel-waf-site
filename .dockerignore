@@ -1,0 +1,14 @@
+.gomodcache
+.gocache
+.gopath
+.chrome-profile
+bin
+.git
+.gitignore
+.env
+.env.*
+demo
+docs
+scripts
+README.md
+*.log
