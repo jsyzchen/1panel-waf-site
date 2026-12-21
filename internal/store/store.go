@@ -169,9 +169,9 @@ type Store struct {
 // (or the -db flag) always wins.
 func DetectRoot() string {
 	if v := strings.TrimSpace(os.Getenv("WAF_DB_DIR")); v != "" {
-		return v
+		return resolveWAFDir(v)
 	}
-	cands := make([]string, 0, 8)
+	cands := make([]string, 0, 10)
 	if m, _ := filepath.Glob("/opt/1panel/apps/openresty/*/1pwaf/data/db"); len(m) > 0 {
 		cands = append(cands, m...)
 	}
@@ -179,6 +179,7 @@ func DetectRoot() string {
 		"/opt/1panel/apps/openresty/openresty/1pwaf/data/db",
 		"/usr/local/openresty/1pwaf/data/db",
 		"./data/db",
+		"./data",
 	)
 	for _, c := range cands {
 		if IsWAFDir(c) {
@@ -186,6 +187,28 @@ func DetectRoot() string {
 		}
 	}
 	return ""
+}
+
+// resolveWAFDir normalizes a user-supplied WAF directory so both the standard
+// `<data>/db` (containing `waf/` and `global/`) and flat `<data>` (containing
+// `waf/` directly alongside `rules/`) work seamlessly.
+func resolveWAFDir(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	if IsWAFDir(dir) {
+		return dir
+	}
+	if sub := filepath.Join(dir, "db"); IsWAFDir(sub) {
+		return sub
+	}
+	if strings.EqualFold(filepath.Base(filepath.Clean(dir)), "db") {
+		if parent := filepath.Dir(filepath.Clean(dir)); parent != dir && IsWAFDir(parent) {
+			return parent
+		}
+	}
+	return dir
 }
 
 func IsWAFDir(dir string) bool {
@@ -198,8 +221,10 @@ func IsWAFDir(dir string) bool {
 
 // Open returns a Store for root (auto-detected when empty).
 func Open(root string) *Store {
-	if root == "" {
+	if strings.TrimSpace(root) == "" {
 		root = DetectRoot()
+	} else {
+		root = resolveWAFDir(root)
 	}
 	return &Store{
 		Root:     root,
@@ -211,8 +236,29 @@ func Open(root string) *Store {
 // Ready reports whether a v2 (1pwaf 2.x) database tree is present.
 func (s *Store) Ready() bool { return s != nil && IsWAFDir(s.Root) }
 
-// DataDir returns the 1pwaf data directory (parent of db).
-func (s *Store) DataDir() string { return filepath.Dir(s.Root) }
+// DataDir returns the 1pwaf data directory (either s.Root itself when waf/ sits
+// directly inside data/, or the parent of db/ in the standard layout).
+func (s *Store) DataDir() string {
+	if s == nil || s.Root == "" {
+		return ""
+	}
+	clean := filepath.Clean(s.Root)
+	if strings.EqualFold(filepath.Base(clean), "db") {
+		return filepath.Dir(clean)
+	}
+	if isDir(filepath.Join(clean, "rules")) {
+		return clean
+	}
+	return filepath.Dir(clean)
+}
+
+// HasLocations reports whether global/location.db is available for IP geo lookups.
+func (s *Store) HasLocations() bool {
+	if s == nil || s.Root == "" {
+		return false
+	}
+	return s.locationDBPath() != ""
+}
 
 func (s *Store) sqlDB(rel string, write bool) (*sql.DB, error) {
 	if s.Root == "" {
@@ -340,8 +386,8 @@ func tableExists(db *sql.DB, name string) bool {
 }
 
 // readKV loads id -> value from a dimension database. The table is usually
-// named after the db file (websites.db -> websites). If missing we fall back
-// to the first table that has id-like and value-like columns.
+// named after the db file (websites.db -> websites) with standard (id, value)
+// columns; if the schema differs we fall back to a generic column scan.
 func readKV(path, table string) map[int64]string {
 	out := map[int64]string{}
 	if _, err := os.Stat(path); err != nil {
@@ -356,7 +402,7 @@ func readKV(path, table string) map[int64]string {
 
 	t := table
 	if !tableExists(db, t) {
-		if rows, err := db.Query("SELECT name FROM sqlite_master WHERE type='table'"); err == nil {
+		if rows, err := db.Query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"); err == nil {
 			for rows.Next() {
 				var n string
 				if rows.Scan(&n) == nil {
@@ -367,7 +413,25 @@ func readKV(path, table string) map[int64]string {
 			rows.Close()
 		}
 	}
-	rows, err := queryRows(db, "SELECT * FROM \""+strings.ReplaceAll(t, "\"", "\"\"")+"\"")
+	quoted := `"` + strings.ReplaceAll(t, `"`, `""`) + `"`
+	// Fast path: standard 1pwaf dimension table (id, value) without per-row map allocations.
+	if rows, err := db.Query("SELECT id, value FROM " + quoted); err == nil {
+		defer rows.Close()
+		var id sql.NullInt64
+		var val sql.NullString
+		for rows.Next() {
+			if err := rows.Scan(&id, &val); err != nil {
+				continue
+			}
+			if id.Valid && (id.Int64 != 0 || val.String != "") {
+				out[id.Int64] = val.String
+			}
+		}
+		return out
+	}
+
+	// Fallback path for non-standard column names.
+	rows, err := queryRows(db, "SELECT * FROM "+quoted)
 	if err != nil {
 		return out
 	}
@@ -390,6 +454,60 @@ func readKV(path, table string) map[int64]string {
 		}
 	}
 	return out
+}
+
+// Built-in 1pwaf 2.x default dictionaries used ONLY when global/default.db is absent.
+// Matches real 1pwaf 2.x global/default.db:
+//   - actions: 1=allow, 2=deny, 3=captcha, 4=five_seconds, 5=observe
+//   - methods: 1=GET, 2=POST, 3=PUT, 4=DELETE, 5=HEAD, 6=OPTIONS, 7=CONNECT, 8=TRACE, 9=PATCH
+var (
+	defaultActionsKV = map[int64]string{
+		1: "allow",
+		2: "deny",
+		3: "captcha",
+		4: "five_seconds",
+		5: "observe",
+	}
+	defaultMethodsKV = map[int64]string{
+		1: "GET",
+		2: "POST",
+		3: "PUT",
+		4: "DELETE",
+		5: "HEAD",
+		6: "OPTIONS",
+		7: "CONNECT",
+		8: "TRACE",
+		9: "PATCH",
+	}
+)
+
+func cloneKV(src map[int64]string) map[int64]string {
+	dst := make(map[int64]string, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func (s *Store) globalDBPath(file string) string {
+	if s == nil || s.Root == "" {
+		return ""
+	}
+	cands := []string{
+		filepath.Join(s.Root, "global", file),
+		filepath.Join(filepath.Dir(filepath.Clean(s.Root)), "global", file),
+		filepath.Join(s.Root, "db", "global", file),
+	}
+	for _, p := range cands {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+func (s *Store) locationDBPath() string {
+	return s.globalDBPath("location.db")
 }
 
 // ---- dimension snapshot with mtime cache ----
@@ -422,6 +540,9 @@ var allDimNames = []string{
 func (s *Store) dimFilePath(name string) (path string, table string) {
 	switch name {
 	case "actions", "methods":
+		if p := s.globalDBPath("default.db"); p != "" {
+			return p, name
+		}
 		return filepath.Join(s.Root, "global", "default.db"), name
 	default:
 		return filepath.Join(s.Root, "waf", name+".db"), name
@@ -432,7 +553,14 @@ func (s *Store) loadKVCached(name string) map[int64]string {
 	path, table := s.dimFilePath(name)
 	sig, ok := statSig(path)
 	if !ok {
-		return map[int64]string{}
+		switch name {
+		case "actions":
+			return cloneKV(defaultActionsKV)
+		case "methods":
+			return cloneKV(defaultMethodsKV)
+		default:
+			return map[int64]string{}
+		}
 	}
 	cacheKey := path + "#" + table
 
@@ -446,6 +574,14 @@ func (s *Store) loadKVCached(name string) map[int64]string {
 	s.cacheMu.RUnlock()
 
 	data := readKV(path, table)
+	if len(data) == 0 {
+		switch name {
+		case "actions":
+			data = cloneKV(defaultActionsKV)
+		case "methods":
+			data = cloneKV(defaultMethodsKV)
+		}
+	}
 
 	s.cacheMu.Lock()
 	if s.kvCache == nil {
@@ -457,7 +593,10 @@ func (s *Store) loadKVCached(name string) map[int64]string {
 }
 
 func (s *Store) loadLocationsCached() (map[int64]Location, []Location) {
-	path := filepath.Join(s.Root, "global", "location.db")
+	path := s.locationDBPath()
+	if path == "" {
+		return map[int64]Location{}, []Location{}
+	}
 	sig, ok := statSig(path)
 	if !ok {
 		return map[int64]Location{}, []Location{}
@@ -514,6 +653,86 @@ func loadLocations(path string) (map[int64]Location, []Location) {
 	if !tableExists(db, "locations") {
 		return byID, list
 	}
+	parseCoord := func(ns sql.NullString) float64 {
+		if !ns.Valid || strings.TrimSpace(ns.String) == "" {
+			return 0
+		}
+		f, _ := strconv.ParseFloat(strings.TrimSpace(ns.String), 64)
+		return f
+	}
+	// Fast path 1: 10-column schema (with city_zh/city_en, e.g. demo or extended geo DB).
+	if rows, err := db.Query("SELECT id, iso, country_zh, country_en, province_zh, province_en, city_zh, city_en, longitude, latitude FROM locations"); err == nil {
+		defer rows.Close()
+		var (
+			id         sql.NullInt64
+			iso        sql.NullString
+			countryZH  sql.NullString
+			countryEN  sql.NullString
+			provinceZH sql.NullString
+			provinceEN sql.NullString
+			cityZH     sql.NullString
+			cityEN     sql.NullString
+			lon, lat   sql.NullString
+		)
+		for rows.Next() {
+			if err := rows.Scan(&id, &iso, &countryZH, &countryEN, &provinceZH, &provinceEN, &cityZH, &cityEN, &lon, &lat); err != nil {
+				continue
+			}
+			if !id.Valid || id.Int64 == 0 {
+				continue
+			}
+			l := Location{
+				ID:         id.Int64,
+				ISO:        iso.String,
+				CountryZH:  countryZH.String,
+				CountryEN:  countryEN.String,
+				ProvinceZH: provinceZH.String,
+				ProvinceEN: provinceEN.String,
+				CityZH:     cityZH.String,
+				CityEN:     cityEN.String,
+				Longitude:  parseCoord(lon),
+				Latitude:   parseCoord(lat),
+			}
+			byID[l.ID] = l
+			list = append(list, l)
+		}
+		return byID, list
+	}
+	// Fast path 2: real 1pwaf 2.x 8-column schema (no city_zh/city_en, TEXT longitude/latitude).
+	if rows, err := db.Query("SELECT id, iso, country_zh, country_en, province_zh, province_en, longitude, latitude FROM locations"); err == nil {
+		defer rows.Close()
+		var (
+			id         sql.NullInt64
+			iso        sql.NullString
+			countryZH  sql.NullString
+			countryEN  sql.NullString
+			provinceZH sql.NullString
+			provinceEN sql.NullString
+			lon, lat   sql.NullString
+		)
+		for rows.Next() {
+			if err := rows.Scan(&id, &iso, &countryZH, &countryEN, &provinceZH, &provinceEN, &lon, &lat); err != nil {
+				continue
+			}
+			if !id.Valid || id.Int64 == 0 {
+				continue
+			}
+			l := Location{
+				ID:         id.Int64,
+				ISO:        iso.String,
+				CountryZH:  countryZH.String,
+				CountryEN:  countryEN.String,
+				ProvinceZH: provinceZH.String,
+				ProvinceEN: provinceEN.String,
+				Longitude:  parseCoord(lon),
+				Latitude:   parseCoord(lat),
+			}
+			byID[l.ID] = l
+			list = append(list, l)
+		}
+		return byID, list
+	}
+
 	rows, err := queryRows(db, "SELECT * FROM locations")
 	if err != nil {
 		return byID, list
@@ -684,6 +903,12 @@ func actionLabel(v string) string {
 		return "允许"
 	case "observe", "log", "alert", "notice":
 		return "观察"
+	case "captcha", "challenge", "verify":
+		return "人机验证"
+	case "five_seconds", "5s", "js_challenge":
+		return "5秒盾"
+	case "redirect":
+		return "跳转"
 	}
 	if v == "" {
 		return ""

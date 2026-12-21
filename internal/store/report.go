@@ -41,7 +41,7 @@ func (s *Store) AttackReport(start, end string) (*AttackReport, error) {
 
 	if rows, err := queryRows(db,
 		`SELECT ip_id, COUNT(*) AS c, MAX(ip_location_id) AS lid FROM attack_logs
-		 WHERE time >= ? AND time < ? AND ip_id IS NOT NULL
+		 WHERE time >= ? AND time < ? AND ip_id > 0
 		 GROUP BY ip_id ORDER BY c DESC LIMIT 100`, from, to); err == nil {
 		for _, r := range rows {
 			c := toInt64(r["c"])
@@ -60,7 +60,7 @@ func (s *Store) AttackReport(start, end string) (*AttackReport, error) {
 
 	if rows, err := queryRows(db,
 		`SELECT uri_id, COUNT(*) AS c FROM attack_logs
-		 WHERE time >= ? AND time < ? AND uri_id IS NOT NULL
+		 WHERE time >= ? AND time < ? AND uri_id > 0
 		 GROUP BY uri_id ORDER BY c DESC LIMIT 100`, from, to); err == nil {
 		for _, r := range rows {
 			c := toInt64(r["c"])
@@ -78,7 +78,7 @@ func (s *Store) AttackReport(start, end string) (*AttackReport, error) {
 
 	if rows, err := queryRows(db,
 		`SELECT website_id, COUNT(*) AS c FROM attack_logs
-		 WHERE time >= ? AND time < ? AND website_id IS NOT NULL
+		 WHERE time >= ? AND time < ? AND website_id > 0
 		 GROUP BY website_id ORDER BY c DESC LIMIT 100`, from, to); err == nil {
 		for _, r := range rows {
 			c := toInt64(r["c"])

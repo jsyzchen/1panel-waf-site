@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 · 1Panel WAF Site</title>
+  <link rel="stylesheet" href="/login.css">
+</head>
+<body>
+  <div class="login-shell">
+    <!-- Left showcase panel -->
+    <aside class="brand-panel" aria-label="系统概览介绍">
+      <div class="brand-bg-grid" aria-hidden="true"></div>
+      <div class="brand-glow brand-glow-a" aria-hidden="true"></div>
+      <div class="brand-glow brand-glow-b" aria-hidden="true"></div>
+
+      <!-- Decorative WAF radar / shield artwork -->
+      <svg class="brand-radar" viewBox="0 0 420 420" fill="none" aria-hidden="true">
+        <defs>
+          <radialGradient id="radarSweep" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.28"/>
+            <stop offset="70%" stop-color="#2a6de1" stop-opacity="0.06"/>
+            <stop offset="100%" stop-color="#2a6de1" stop-opacity="0"/>
+          </radialGradient>
+          <linearGradient id="shieldStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.9"/>
+            <stop offset="100%" stop-color="#2563eb" stop-opacity="0.3"/>
+          </linearGradient>
+        </defs>
+        <circle cx="210" cy="210" r="190" stroke="rgba(148,163,184,0.1)" stroke-dasharray="4 6"/>
+        <circle cx="210" cy="210" r="142" stroke="rgba(148,163,184,0.13)"/>
+        <circle cx="210" cy="210" r="94" stroke="rgba(96,165,250,0.2)"/>
+        <circle cx="210" cy="210" r="48" fill="url(#radarSweep)" stroke="rgba(96,165,250,0.35)"/>
+        <line x1="20" y1="210" x2="400" y2="210" stroke="rgba(148,163,184,0.07)"/>
+        <line x1="210" y1="20" x2="210" y2="400" stroke="rgba(148,163,184,0.07)"/>
+        <g class="radar-orbit">
+          <path d="M210 210 L210 20 A190 190 0 0 1 344 76 Z" fill="url(#radarSweep)" opacity="0.55"/>
+          <circle cx="210" cy="68" r="3.5" fill="#60a5fa"/>
+          <circle cx="310" cy="142" r="2.5" fill="#38bdf8" opacity="0.85"/>
+          <circle cx="112" cy="264" r="3" fill="#60a5fa" opacity="0.65"/>
+        </g>
+        <path d="M210 174 L236 185 V208 C236 226 224.8 240.4 210 246 C195.2 240.4 184 226 184 208 V185 L210 174 Z"
+              fill="rgba(37,99,235,0.22)" stroke="url(#shieldStroke)" stroke-width="1.6"/>
+        <path d="M199 209 L207 217 L222 200" stroke="#93c5fd" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+
+      <div class="brand-inner">
+        <div class="brand-top">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path d="M12 2.5L19.5 5.6V11.4C19.5 16.3 16.3 20.4 12 21.8C7.7 20.4 4.5 16.3 4.5 11.4V5.6L12 2.5Z"
+                    stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+              <path d="M8.7 12.1L11 14.4L15.6 9.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div class="brand-name-wrap">
+            <span class="brand-name">1Panel WAF Site</span>
+            <span class="brand-badge">Community Console</span>
+          </div>
+        </div>
+
+        <div class="brand-hero">
+          <div class="brand-eyebrow">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span>OpenResty 1pwaf 2.x · 实时安全观测</span>
+          </div>
+          <h1 class="brand-title">可视化的 Web 安全防护中枢</h1>
+          <p class="brand-desc">
+            直连 1Panel 社区版内置 WAF 数据源，实时呈现攻击态势、规则拦截明细、IP 封锁记录与站点日志，一站式掌握服务边界安全。
+          </p>
+
+          <div class="feature-list">
+            <div class="feature-item">
+              <div class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none">
+                  <path d="M3 14.5L7.5 10L10.8 13.2L17 6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path d="M13.5 6.5H17V10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </div>
+              <div class="feature-body">
+                <div class="feature-title">态势概览与地图下钻</div>
+                <div class="feature-sub">今日请求 / 拦截指标、7 日趋势与世界 / 中国攻击来源热力图</div>
+              </div>
+            </div>
+
+            <div class="feature-item">
+              <div class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none">
+                  <path d="M10 2.6L16.2 5.2V9.8C16.2 13.7 13.6 17 10 18.1C6.4 17 3.8 13.7 3.8 9.8V5.2L10 2.6Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+                  <path d="M7.6 10.1H12.4M10 7.7V12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                </svg>
+              </div>
+              <div class="feature-body">
+                <div class="feature-title">精细拦截审计与处置</div>
+                <div class="feature-sub">按站点、规则、动作与归属地多维检索，支持原始请求回溯与黑名单管理</div>
+              </div>
+            </div>
+
+            <div class="feature-item">
+              <div class="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none">
+                  <rect x="3" y="3.5" width="14" height="13" rx="2.2" stroke="currentColor" stroke-width="1.6"/>
+                  <path d="M6.5 8L9 10.2L6.5 12.4M10.5 12.4H13.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </div>
+              <div class="feature-body">
+                <div class="feature-title">网站日志实时排查</div>
+                <div class="feature-sub">按站点查看 OpenResty Access / Error 日志，关键词高亮与流式下载</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="brand-foot">
+          <span>本地内嵌部署</span>
+          <span class="foot-sep" aria-hidden="true">·</span>
+          <span>零外网依赖</span>
+          <span class="foot-sep" aria-hidden="true">·</span>
+          <span>安全只读可控</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Right login workspace -->
+    <main class="auth-panel">
+      <div class="auth-container">
+        <!-- Compact brand header for mobile / narrow viewports -->
+        <div class="mobile-brand">
+          <div class="brand-mark brand-mark-sm" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path d="M12 2.5L19.5 5.6V11.4C19.5 16.3 16.3 20.4 12 21.8C7.7 20.4 4.5 16.3 4.5 11.4V5.6L12 2.5Z"
+                    stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+              <path d="M8.7 12.1L11 14.4L15.6 9.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div>
+            <div class="mobile-brand-name">1Panel WAF Site</div>
+            <div class="mobile-brand-sub">1Panel 社区版 WAF 数据控制台</div>
+          </div>
+        </div>
+
+        <div class="auth-card">
+          <div class="auth-header">
+            <span class="auth-pill">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="3.2" y="7.2" width="9.6" height="6.6" rx="1.6" stroke="currentColor" stroke-width="1.4"/>
+                <path d="M5.4 7.2V5.4C5.4 3.96 6.56 2.8 8 2.8C9.44 2.8 10.6 3.96 10.6 5.4V7.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+              </svg>
+              安全认证
+            </span>
+            <h2 class="auth-title">欢迎登录</h2>
+            <p class="auth-subtitle">请输入管理员账号与密码以访问 WAF 监控面板</p>
+          </div>
+
+          <div id="login-error" class="alert-error" role="alert" hidden>
+            <svg class="alert-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.4"/>
+              <path d="M8 4.8V8.4M8 10.9V11.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+            <span id="login-error-text"></span>
+          </div>
+
+          <form id="login-form" class="auth-form" novalidate>
+            <div class="field">
+              <label class="field-label" for="username">管理员账号</label>
+              <div class="input-wrap">
+                <span class="input-icon" aria-hidden="true">
+                  <svg viewBox="0 0 20 20" fill="none">
+                    <circle cx="10" cy="6.8" r="3.2" stroke="currentColor" stroke-width="1.5"/>
+                    <path d="M4.2 16.4C4.9 13.6 7.2 12 10 12C12.8 12 15.1 13.6 15.8 16.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                  </svg>
+                </span>
+                <input
+                  id="username"
+                  name="username"
+                  type="text"
+                  class="field-input"
+                  placeholder="请输入用户名"
+                  autocomplete="username"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  required
+                  autofocus
+                >
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="field-label-row">
+                <label class="field-label" for="password">登录密码</label>
+                <span id="caps-hint" class="caps-hint" hidden>大写锁定已开启</span>
+              </div>
+              <div class="input-wrap">
+                <span class="input-icon" aria-hidden="true">
+                  <svg viewBox="0 0 20 20" fill="none">
+                    <rect x="4" y="9" width="12" height="8" rx="2" stroke="currentColor" stroke-width="1.5"/>
+                    <path d="M6.8 9V6.6C6.8 4.83 8.23 3.4 10 3.4C11.77 3.4 13.2 4.83 13.2 6.6V9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                  </svg>
+                </span>
+                <input
+                  id="password"
+                  name="password"
+                  type="password"
+                  class="field-input field-input-pass"
+                  placeholder="请输入密码"
+                  autocomplete="current-password"
+                  required
+                >
+                <button
+                  id="toggle-pass"
+                  type="button"
+                  class="eye-btn"
+                  aria-label="显示密码"
+                  title="显示/隐藏密码"
+                >
+                  <svg class="icon-eye-open" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M2.5 10C4.2 6.7 6.9 5 10 5C13.1 5 15.8 6.7 17.5 10C15.8 13.3 13.1 15 10 15C6.9 15 4.2 13.3 2.5 10Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                    <circle cx="10" cy="10" r="2.4" stroke="currentColor" stroke-width="1.5"/>
+                  </svg>
+                  <svg class="icon-eye-closed" viewBox="0 0 20 20" fill="none" aria-hidden="true" hidden>
+                    <path d="M3 3L17 17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                    <path d="M8.2 5.3C8.8 5.1 9.4 5 10 5C13.1 5 15.8 6.7 17.5 10C16.9 11.2 16.1 12.2 15.1 13M12.5 14.5C11.7 14.8 10.9 15 10 15C6.9 15 4.2 13.3 2.5 10C3.3 8.5 4.4 7.3 5.7 6.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="form-options">
+              <label class="remember-check">
+                <input id="remember" name="remember" type="checkbox" checked>
+                <span class="check-box" aria-hidden="true"></span>
+                <span>保持登录（7 天）</span>
+              </label>
+              <span class="session-note">HttpOnly 安全会话</span>
+            </div>
+
+            <button id="submit-btn" type="submit" class="btn-submit">
+              <span class="btn-spinner" aria-hidden="true"></span>
+              <span id="submit-text">登录控制台</span>
+            </button>
+          </form>
+
+          <div class="auth-foot">
+            账号密码由环境变量 <code>WAF_AUTH_USER</code> / <code>WAF_AUTH_PASS</code> 配置
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/login.js"></script>
+</body>
+</html>

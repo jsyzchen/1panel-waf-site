@@ -18,3 +18,8 @@ func init() {
 	}
 	Static = sub
 }
+
+// ReadFile reads an embedded static asset by relative path (e.g. "login.html").
+func ReadFile(name string) ([]byte, error) {
+	return fs.ReadFile(Static, name)
+}

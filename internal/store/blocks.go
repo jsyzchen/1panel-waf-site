@@ -114,14 +114,21 @@ func humanDuration(sec int64) string {
 	if sec%3600 == 0 {
 		return strconv.FormatInt(sec/3600, 10) + " 小时"
 	}
+	if sec > 3600 {
+		h := sec / 3600
+		m := (sec % 3600) / 60
+		if m > 0 {
+			return strconv.FormatInt(h, 10) + " 小时 " + strconv.FormatInt(m, 10) + " 分钟"
+		}
+		return strconv.FormatInt(h, 10) + " 小时"
+	}
 	if sec%60 == 0 {
 		return strconv.FormatInt(sec/60, 10) + " 分钟"
 	}
-	if sec > 3600 {
-		return strconv.FormatInt(sec/3600, 10) + " 小时"
-	}
 	if sec > 60 {
-		return strconv.FormatInt(sec/60, 10) + " 分钟"
+		m := sec / 60
+		s := sec % 60
+		return strconv.FormatInt(m, 10) + " 分 " + strconv.FormatInt(s, 10) + " 秒"
 	}
 	return strconv.FormatInt(sec, 10) + " 秒"
 }
@@ -164,25 +171,6 @@ func (s *Store) blockList(q BlockQuery, maxSize int) (*BlockListResult, error) {
 		// block_ips.db may be missing on older installs: return empty rather than fail
 		return res, nil
 	}
-	// rule + location come from the attack_logs row referenced by attack_log_id
-	logIDs := make([]int64, 0, len(rows))
-	for _, r := range rows {
-		if id := toInt64(r["attack_log_id"]); id > 0 {
-			logIDs = append(logIDs, id)
-		}
-	}
-	ruleByLog := map[int64]string{}
-	locByLog := map[int64]string{}
-	if len(logIDs) > 0 {
-		if db, err := s.sqlDB("waf/attack_logs.db", false); err == nil {
-			logMap := queryRowsByIDBatched(db, "attack_logs", "id, rule_id, ip_location_id", logIDs)
-			for id, x := range logMap {
-				ruleByLog[id] = d.val("rules", toInt64(x["rule_id"]))
-				locByLog[id] = d.locLabelByID(toInt64(x["ip_location_id"]))
-			}
-			db.Close()
-		}
-	}
 
 	all := make([]BlockItem, 0, len(rows))
 	blocking := 0
@@ -214,8 +202,6 @@ func (s *Store) blockList(q BlockQuery, maxSize int) (*BlockListResult, error) {
 			BlockingDisplay: display,
 			ExpireAt:        expireAt,
 			Remain:          remain,
-			Location:        locByLog[alID],
-			Rule:            ruleByLog[alID],
 			AttackLogID:     alID,
 		}
 		all = append(all, it)
@@ -244,7 +230,29 @@ func (s *Store) blockList(q BlockQuery, maxSize int) (*BlockListResult, error) {
 	if end > len(filtered) {
 		end = len(filtered)
 	}
-	res.Items = filtered[off:end]
+	pageItems := make([]BlockItem, end-off)
+	copy(pageItems, filtered[off:end])
+
+	// Hydrate rule + location from attack_logs ONLY for the items on this page.
+	logIDs := make([]int64, 0, len(pageItems))
+	for _, it := range pageItems {
+		if it.AttackLogID > 0 {
+			logIDs = append(logIDs, it.AttackLogID)
+		}
+	}
+	if len(logIDs) > 0 {
+		if db, err := s.sqlDB("waf/attack_logs.db", false); err == nil {
+			logMap := queryRowsByIDBatched(db, "attack_logs", "id, rule_id, ip_location_id", logIDs)
+			db.Close()
+			for i := range pageItems {
+				if x := logMap[pageItems[i].AttackLogID]; x != nil {
+					pageItems[i].Rule = d.val("rules", toInt64(x["rule_id"]))
+					pageItems[i].Location = d.locLabelByID(toInt64(x["ip_location_id"]))
+				}
+			}
+		}
+	}
+	res.Items = pageItems
 	return res, nil
 }
 

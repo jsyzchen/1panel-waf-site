@@ -10,7 +10,7 @@
 - **封锁记录**：封锁 IP 列表、封禁状态筛选（封禁中 / 已解封）与统计、到期时间提示、自动刷新、CSV 导出，可选解封与批量拉黑
 - **网站日志**：按网站切换查看 OpenResty `access.log` / `error.log`，支持尾部行数选择、关键字高亮过滤、正序/倒序、自动刷新、下载与清空
 
-后端使用 Go（单二进制，纯 Go SQLite 驱动，无 CGO，带维度表文件变更缓存），前端为内嵌静态页面（原生 JS + 本地 ECharts，无外网 CDN 依赖），支持 Docker 一键部署、只读模式与可选 HTTP Basic 认证。
+后端使用 Go（单二进制，纯 Go SQLite 驱动，无 CGO，带维度表文件变更缓存），前端为内嵌静态页面（原生 JS + 本地 ECharts，无外网 CDN 依赖），支持 Docker 一键部署、只读模式与可选登录认证（独立登录页 + 兼容 HTTP Basic）。
 
 ## 界面截图
 
@@ -112,7 +112,8 @@ WAF_DB_DIR=/path/to/1pwaf/data/db ./bin/1panel-waf-site -listen :8080
 | `WAF_DATA_DIR` | 1pwaf 的 `data` 目录（在 `.env` 中配置，供 Docker 挂载与本地运行推导 `db/`） | `./demo/data` |
 | `-sites` / `WAF_SITES_DIR` | 1Panel 站点日志目录（v2 默认 `/opt/1panel/www/sites`，包含 `<网站>/log/{access,error}.log`） | 自动探测 |
 | `-readonly` / `WAF_READ_ONLY` | 只读模式（`true`/`1` 禁用全部写接口并隐藏页面写按钮） | `false` |
-| `WAF_AUTH_USER` / `WAF_AUTH_PASS` | 可选 HTTP Basic 认证（同时设置时启用；`/healthz` 免认证） | 不启用 |
+| `WAF_AUTH_USER` / `WAF_AUTH_PASS` | 可选登录认证（同时设置时启用独立登录页与 HttpOnly 会话 Cookie，兼容 HTTP Basic；`/healthz` 免认证） | 不启用 |
+| `WAF_SESSION_SECRET` | 可选会话签名密钥（填写后服务重启仍保持登录状态；留空则每次启动随机生成） | 随机生成 |
 | `WAF_PORT` | `docker-compose.yml` 宿主机映射端口 | `8080` |
 | `TZ` | 时区（日期/趋势/时间展示） | `Asia/Shanghai` |
 

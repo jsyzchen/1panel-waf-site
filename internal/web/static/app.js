@@ -12,6 +12,9 @@ const WORLD_ALIASES = {
   'United States of America': 'United States',
   'USA': 'United States',
   'US': 'United States',
+  'The Netherlands': 'Netherlands',
+  'The Bahamas': 'Bahamas',
+  'The Gambia': 'Gambia',
   'South Korea': 'Korea',
   'Republic of Korea': 'Korea',
   'North Korea': 'Dem. Rep. Korea',
@@ -21,6 +24,11 @@ const WORLD_ALIASES = {
   'Viet Nam': 'Vietnam',
   'UK': 'United Kingdom',
   'Great Britain': 'United Kingdom',
+  'Republic of Moldova': 'Moldova',
+  'North Macedonia': 'Macedonia',
+  'Türkiye': 'Turkey',
+  'Turkiye': 'Turkey',
+  'Ivory Coast': "Côte d'Ivoire",
   'Bosnia and Herzegovina': 'Bosnia and Herz.',
   'Dominican Republic': 'Dominican Rep.',
   'Central African Republic': 'Central African Rep.',
@@ -48,7 +56,10 @@ let charts = [];
 let geoPromises = {};
 let geoNameSets = {};
 let refreshTimer = null;
-let appStatus = { ready: true, read_only: false, db_root: '', tz: 'Asia/Shanghai', tz_offset: 8 * 3600, loaded: false };
+let appStatus = {
+  ready: true, read_only: false, db_root: '', tz: 'Asia/Shanghai', tz_offset: 8 * 3600,
+  auth_enabled: false, username: '', loaded: false
+};
 
 function esc(v) {
   return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
@@ -87,6 +98,10 @@ function daysAgoStr(n) { return formatDateInTZ(n); }
 
 async function api(url, opts) {
   const res = await fetch(url, opts || {});
+  if (res.status === 401) {
+    window.location.href = '/login';
+    throw new Error('会话已失效，请重新登录');
+  }
   let data = null;
   try { data = await res.json(); } catch (e) { /* ignore */ }
   if (!res.ok) throw new Error((data && data.error) || ('请求失败 ' + res.status));
@@ -138,14 +153,32 @@ function renderStatusMeta() {
   if (!appStatus.loaded) return;
   const pills = [];
   if (appStatus.ready) {
-    pills.push('<span class="pill pill-ok"><span class="dot"></span>数据源已连接</span>');
+    pills.push('<span class="pill pill-ok pill-status"><span class="dot"></span>数据源已连接</span>');
   } else {
-    pills.push('<span class="pill pill-warn"><span class="dot"></span>未检测到数据库</span>');
+    pills.push('<span class="pill pill-warn pill-status"><span class="dot"></span>未检测到数据库</span>');
   }
   if (appStatus.read_only) {
-    pills.push('<span class="pill pill-ro">只读模式</span>');
+    pills.push('<span class="pill pill-ro pill-status">只读模式</span>');
   }
-  if (topMeta) topMeta.innerHTML = pills.join('');
+  if (appStatus.auth_enabled) {
+    if (appStatus.username) {
+      pills.push('<span class="pill pill-user pill-status">' + esc(appStatus.username) + '</span>');
+    }
+    pills.push('<button type="button" id="btn-logout" class="btn-logout" title="退出登录">退出</button>');
+  }
+  if (topMeta) {
+    topMeta.innerHTML = pills.join('');
+    const logoutBtn = document.getElementById('btn-logout');
+    if (logoutBtn) {
+      logoutBtn.onclick = async function () {
+        logoutBtn.disabled = true;
+        try {
+          await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+        } catch (e) { /* ignore */ }
+        window.location.href = '/login';
+      };
+    }
+  }
   if (footMeta) {
     footMeta.textContent = appStatus.db_root ? ('DB: ' + appStatus.db_root) : '未配置 WAF_DB_DIR';
   }
@@ -161,6 +194,8 @@ async function ensureStatus() {
       db_root: s.db_root || '',
       tz: s.tz || 'Asia/Shanghai',
       tz_offset: typeof s.tz_offset === 'number' ? s.tz_offset : 8 * 3600,
+      auth_enabled: !!s.auth_enabled,
+      username: s.username || '',
       loaded: true,
     };
     renderStatusMeta();
@@ -283,7 +318,12 @@ async function renderOverview() {
   try { d = await api('/api/overview?days=7&map_days=30'); }
   catch (e) { app.innerHTML = '<div class="error-box">加载失败：' + esc(e.message) + '</div>'; return; }
 
-  appStatus = { ready: !!d.ready, read_only: !!d.read_only, db_root: d.db_root || '', loaded: true };
+  Object.assign(appStatus, {
+    ready: !!d.ready,
+    read_only: !!d.read_only,
+    db_root: d.db_root || '',
+    loaded: true,
+  });
   renderStatusMeta();
 
   const today = d.today || {};
@@ -332,13 +372,19 @@ async function renderOverview() {
 
   function paint() {
     const list = (mode === 'world' ? (map.world || []) : (map.china || []));
+    const hasLoc = map.has_locations !== false;
     const totalSub = document.getElementById('map-total-sub');
     if (totalSub) {
-      const tot = mode === 'world' ? (map.total || 0) : (map.china_total || 0);
-      totalSub.textContent = '共 ' + num(tot) + ' 次（点击区域查看明细）';
+      if (!hasLoc) {
+        totalSub.textContent = '未检测到 global/location.db，暂无法解析 IP 归属地与地图分布';
+      } else {
+        const tot = mode === 'world' ? (map.total || 0) : (map.china_total || 0);
+        totalSub.textContent = '共 ' + num(tot) + ' 次（点击区域查看明细）';
+      }
     }
     const tbody = document.getElementById('map-tbody');
-    if (!list.length) tbody.innerHTML = '<tr><td colspan="2" class="empty">暂无数据</td></tr>';
+    if (!hasLoc) tbody.innerHTML = '<tr><td colspan="2" class="empty">缺失 location.db</td></tr>';
+    else if (!list.length) tbody.innerHTML = '<tr><td colspan="2" class="empty">暂无数据</td></tr>';
     else tbody.innerHTML = list.slice(0, 12).map(function (x) {
       const label = x.label || x.name;
       return '<tr class="clickable" data-loc="' + esc(label) + '" title="查看 ' + esc(label) + ' 的拦截记录"><td>' + esc(label) + '</td><td>' + num(x.value) + '</td></tr>';
@@ -377,17 +423,19 @@ async function renderOverview() {
     }).catch(function (e) { console.warn(e); });
   }
 
+  const mapDateQs = '&start=' + encodeURIComponent(daysAgoStr(29)) + '&end=' + encodeURIComponent(todayStr());
+
   mapChart.on('click', function (p) {
     if (!p || !p.value) return;
     const info = labelByGeo[p.name];
     const loc = (info && info.label) || p.name;
-    if (loc) location.hash = '#/logs?location=' + encodeURIComponent(loc);
+    if (loc) location.hash = '#/logs?location=' + encodeURIComponent(loc) + mapDateQs;
   });
 
   document.getElementById('map-tbody').addEventListener('click', function (e) {
     const tr = e.target.closest ? e.target.closest('tr[data-loc]') : null;
     if (!tr) return;
-    location.hash = '#/logs?location=' + encodeURIComponent(tr.dataset.loc);
+    location.hash = '#/logs?location=' + encodeURIComponent(tr.dataset.loc) + mapDateQs;
   });
 
   document.querySelectorAll('#map-seg button').forEach(function (b) {
@@ -441,12 +489,12 @@ async function renderReport(params) {
   const dateQs = '&start=' + encodeURIComponent(reportState.start) + '&end=' + encodeURIComponent(reportState.end);
   const ipRows = (rep.ip || []).length ? rep.ip.map(function (r) {
     return '<tr><td class="num nowrap">' + esc(r.name) + '</td><td>' + esc(r.location || '-') + '</td><td class="num nowrap">' + num(r.count) + '</td><td class="num nowrap">' + pct(r.percent) + '</td>' +
-      '<td class="nowrap"><a href="#/logs?ip=' + encodeURIComponent(r.name) + dateQs + '">查看</a></td></tr>';
+      '<td class="nowrap"><a href="#/logs?ip=' + encodeURIComponent(r.name) + '&exact_ip=1' + dateQs + '">查看</a></td></tr>';
   }).join('') : '<tr><td colspan="5" class="empty-cell">暂无数据</td></tr>';
 
   const urlRows = (rep.url || []).length ? rep.url.map(function (r) {
     return '<tr><td class="url-cell" title="' + esc(r.name) + '">' + esc(r.name) + '</td><td class="num">' + num(r.count) + '</td><td class="num">' + pct(r.percent) + '</td>' +
-      '<td class="nowrap"><a href="#/logs?url=' + encodeURIComponent(r.name) + dateQs + '">查看</a></td></tr>';
+      '<td class="nowrap"><a href="#/logs?url=' + encodeURIComponent(r.name) + '&exact_url=1' + dateQs + '">查看</a></td></tr>';
   }).join('') : '<tr><td colspan="4" class="empty-cell">暂无数据</td></tr>';
 
   const siteRows = (rep.site || []).length ? rep.site.map(function (r) {
@@ -556,7 +604,7 @@ function actionTagHtml(action, label) {
   const a = String(action || '').toLowerCase();
   let cls = 'tag-free';
   if (a === 'deny' || a === 'block' || a === 'drop' || a === 'reject') cls = 'tag-deny';
-  else if (a === 'observe' || a === 'log' || a === 'alert' || a === 'notice') cls = 'tag-observe';
+  else if (a === 'observe' || a === 'log' || a === 'alert' || a === 'notice' || a === 'captcha' || a === 'challenge' || a === 'verify' || a === 'five_seconds' || a === '5s') cls = 'tag-observe';
   else if (a === 'allow' || a === 'pass' || a === 'accept') cls = 'tag-allow';
   return '<span class="tag ' + cls + '">' + esc(label || action || '-') + '</span>';
 }
@@ -612,8 +660,8 @@ function openLogDetail(it) {
 
 /* ---------------- WAF 拦截记录 ---------------- */
 
-const logsState = { page: 1, size: 20, website: '', rule: '', action: '', host: '', url: '', ip: '', location: '', start: '', end: '', refresh: 0 };
-const LOG_FILTER_KEYS = ['website', 'rule', 'action', 'host', 'url', 'ip', 'location', 'start', 'end'];
+const logsState = { page: 1, size: 20, website: '', rule: '', rule_type: '', action: '', host: '', url: '', exact_url: '', ip: '', exact_ip: '', location: '', start: '', end: '', refresh: 0 };
+const LOG_FILTER_KEYS = ['website', 'rule', 'rule_type', 'action', 'host', 'url', 'exact_url', 'ip', 'exact_ip', 'location', 'start', 'end'];
 
 function logsQueryString() {
   const q = new URLSearchParams();
@@ -677,6 +725,12 @@ async function renderLogs(params, fromRoute) {
   const dateChip = (logsState.start || logsState.end)
     ? '<span class="date-chip">日期：' + esc(logsState.start || logsState.end) + ' ~ ' + esc(logsState.end || logsState.start) + '<button id="btn-clear-date" title="清除日期范围">×</button></span>'
     : '';
+  const exactLabels = [];
+  if (logsState.exact_url && logsState.url) exactLabels.push('URL');
+  if (logsState.exact_ip && logsState.ip) exactLabels.push('IP');
+  const exactChip = exactLabels.length
+    ? '<span class="date-chip">精确匹配：' + esc(exactLabels.join(' / ')) + '<button id="btn-clear-exact" title="切换为模糊匹配">×</button></span>'
+    : '';
 
   const leftBtns = ro
     ? '<button class="btn btn-plain" id="btn-export">导出日志</button>'
@@ -690,13 +744,14 @@ async function renderLogs(params, fromRoute) {
     '<div class="card">' +
       '<div class="filter-row">' +
         '<select class="sel w150" id="f-website">' + optionList(filters.websites, logsState.website, '网站 请选择') + '</select>' +
-        '<select class="sel w220" id="f-rule">' + optionList(filters.rules, logsState.rule, '命中规则 请选择') + '</select>' +
+        '<select class="sel w190" id="f-rule">' + optionList(filters.rules, logsState.rule, '命中规则 请选择') + '</select>' +
+        '<select class="sel w150" id="f-rule-type">' + optionList(filters.rule_types, logsState.rule_type, '规则类型 请选择') + '</select>' +
         '<select class="sel w115" id="f-action">' + actionOpts + '</select>' +
         '<input class="inp w190" id="f-host" placeholder="请输入 Host，支持模糊" value="' + esc(logsState.host) + '">' +
         '<input class="inp w190" id="f-url" placeholder="请输入 URL，支持模糊" value="' + esc(logsState.url) + '">' +
         '<input class="inp w140" id="f-ip" placeholder="请输入 IP" value="' + esc(logsState.ip) + '">' +
         '<input class="inp w150" id="f-location" placeholder="请输入 IP 归属地" value="' + esc(logsState.location) + '">' +
-        dateChip +
+        dateChip + exactChip +
         '<button class="btn btn-primary" id="btn-log-search">查询</button>' +
         '<button class="btn" id="btn-log-reset">重置</button>' +
       '</div>' +
@@ -719,12 +774,17 @@ async function renderLogs(params, fromRoute) {
     '</div>';
 
   function syncInputs() {
+    const nextUrl = document.getElementById('f-url').value.trim();
+    const nextIp = document.getElementById('f-ip').value.trim();
+    if (nextUrl !== logsState.url) logsState.exact_url = '';
+    if (nextIp !== logsState.ip) logsState.exact_ip = '';
     logsState.website = document.getElementById('f-website').value;
     logsState.rule = document.getElementById('f-rule').value;
+    logsState.rule_type = document.getElementById('f-rule-type').value;
     logsState.action = document.getElementById('f-action').value;
     logsState.host = document.getElementById('f-host').value.trim();
-    logsState.url = document.getElementById('f-url').value.trim();
-    logsState.ip = document.getElementById('f-ip').value.trim();
+    logsState.url = nextUrl;
+    logsState.ip = nextIp;
     logsState.location = document.getElementById('f-location').value.trim();
   }
   function reload() { renderLogs(null, false); }
@@ -734,7 +794,7 @@ async function renderLogs(params, fromRoute) {
     return items.filter(function (it) { return ids.indexOf(it.id) >= 0; });
   }
 
-  ['f-website', 'f-rule', 'f-action'].forEach(function (id) {
+  ['f-website', 'f-rule', 'f-rule-type', 'f-action'].forEach(function (id) {
     document.getElementById(id).onchange = searchNow;
   });
   ['f-host', 'f-url', 'f-ip', 'f-location'].forEach(function (id) {
@@ -746,6 +806,8 @@ async function renderLogs(params, fromRoute) {
   document.getElementById('btn-log-reset').onclick = function () { resetLogsFilters(); reload(); };
   const clearDateBtn = document.getElementById('btn-clear-date');
   if (clearDateBtn) clearDateBtn.onclick = function () { logsState.start = ''; logsState.end = ''; logsState.page = 1; reload(); };
+  const clearExactBtn = document.getElementById('btn-clear-exact');
+  if (clearExactBtn) clearExactBtn.onclick = function () { logsState.exact_url = ''; logsState.exact_ip = ''; logsState.page = 1; reload(); };
 
   const chkAll = document.getElementById('chk-all');
   if (chkAll) chkAll.onchange = function () {
@@ -847,7 +909,7 @@ async function renderBlocks(params, fromRoute) {
     const tag = it.status === 'blocking'
       ? '<span class="tag tag-block">' + esc(it.status_label || '封禁中') + '</span>'
       : '<span class="tag tag-free">' + esc(it.status_label || '已解封') + '</span>';
-    const opLinks = '<a href="#/logs?ip=' + encodeURIComponent(it.ip) + '">日志</a>' +
+    const opLinks = '<a href="#/logs?ip=' + encodeURIComponent(it.ip) + '&exact_ip=1">日志</a>' +
       (ro ? '' : '<a href="#" data-act="unblock" data-id="' + it.id + '">解封</a><a href="#" data-act="block-ip" data-id="' + it.id + '">拉黑</a>');
     return '<tr>' +
       (ro ? '' : '<td class="col-check"><input type="checkbox" class="brow-check" data-id="' + it.id + '"></td>') +

@@ -23,10 +23,11 @@ type MapItem struct {
 }
 
 type MapData struct {
-	Total      int64     `json:"total"`
-	ChinaTotal int64     `json:"china_total"`
-	World      []MapItem `json:"world"`
-	China      []MapItem `json:"china"`
+	HasLocations bool      `json:"has_locations"`
+	Total        int64     `json:"total"`
+	ChinaTotal   int64     `json:"china_total"`
+	World        []MapItem `json:"world"`
+	China        []MapItem `json:"china"`
 }
 
 type Overview struct {
@@ -112,6 +113,11 @@ func (s *Store) OverviewMap(mapDays int) MapData {
 	if !s.Ready() {
 		return md
 	}
+	d := s.loadDims("locations")
+	md.HasLocations = len(d.locs) > 0
+	if !md.HasLocations {
+		return md
+	}
 	db, err := s.sqlDB("waf/attack_logs.db", false)
 	if err != nil {
 		return md
@@ -119,11 +125,10 @@ func (s *Store) OverviewMap(mapDays int) MapData {
 	defer db.Close()
 	since := startOfDay(Now()).AddDate(0, 0, -(mapDays - 1)).Unix()
 	rows, err := queryRows(db,
-		"SELECT ip_location_id, COUNT(*) AS c FROM attack_logs WHERE time >= ? AND ip_location_id IS NOT NULL GROUP BY ip_location_id", since)
+		"SELECT ip_location_id, COUNT(*) AS c FROM attack_logs WHERE time >= ? AND ip_location_id > 0 GROUP BY ip_location_id", since)
 	if err != nil {
 		return md
 	}
-	d := s.loadDims("locations")
 	world := map[string]*mapBucket{}
 	china := map[string]*mapBucket{}
 	var total, chinaTotal int64
@@ -133,15 +138,18 @@ func (s *Store) OverviewMap(mapDays int) MapData {
 		if !ok {
 			continue
 		}
-		total += c
-		wn := loc.CountryEN
+		wn := strings.TrimSpace(loc.CountryEN)
 		if wn == "" {
-			wn = loc.CountryZH
+			wn = strings.TrimSpace(loc.CountryZH)
 		}
-		wl := loc.CountryZH
+		wl := strings.TrimSpace(loc.CountryZH)
 		if wl == "" {
-			wl = loc.CountryEN
+			wl = wn
 		}
+		if wn == "" {
+			continue
+		}
+		total += c
 		b := world[wn]
 		if b == nil {
 			b = &mapBucket{name: wn, label: wl}
@@ -149,20 +157,14 @@ func (s *Store) OverviewMap(mapDays int) MapData {
 		}
 		b.value += c
 
-		if strings.EqualFold(loc.ISO, "CN") || loc.CountryZH == "中国" {
-			pn := loc.ProvinceZH
-			if pn == "" {
-				pn = loc.ProvinceEN
+		if pn := chinaProvinceName(loc); pn != "" {
+			chinaTotal += c
+			cb := china[pn]
+			if cb == nil {
+				cb = &mapBucket{name: pn, label: pn}
+				china[pn] = cb
 			}
-			if pn != "" {
-				chinaTotal += c
-				cb := china[pn]
-				if cb == nil {
-					cb = &mapBucket{name: pn, label: pn}
-					china[pn] = cb
-				}
-				cb.value += c
-			}
+			cb.value += c
 		}
 	}
 	md.Total = total
@@ -170,6 +172,25 @@ func (s *Store) OverviewMap(mapDays int) MapData {
 	md.World = mapBuckets(world, total)
 	md.China = mapBuckets(china, chinaTotal)
 	return md
+}
+
+func chinaProvinceName(loc Location) string {
+	iso := strings.ToUpper(strings.TrimSpace(loc.ISO))
+	switch iso {
+	case "HK":
+		return "香港"
+	case "MO":
+		return "澳门"
+	case "TW":
+		return "台湾"
+	}
+	if iso == "CN" || loc.CountryZH == "中国" {
+		if pn := strings.TrimSpace(loc.ProvinceZH); pn != "" {
+			return pn
+		}
+		return strings.TrimSpace(loc.ProvinceEN)
+	}
+	return ""
 }
 
 type mapBucket struct {

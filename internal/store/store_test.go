@@ -33,7 +33,11 @@ func TestIPRange(t *testing.T) {
 }
 
 func TestActionLabel(t *testing.T) {
-	cases := map[string]string{"deny": "拦截", "block": "拦截", "allow": "允许", "observe": "观察", "log": "观察", "": ""}
+	cases := map[string]string{
+		"deny": "拦截", "block": "拦截", "allow": "允许",
+		"observe": "观察", "log": "观察",
+		"captcha": "人机验证", "five_seconds": "5秒盾", "": "",
+	}
 	for in, want := range cases {
 		if got := actionLabel(in); got != want {
 			t.Errorf("actionLabel(%q) = %q, want %q", in, got, want)
@@ -452,5 +456,186 @@ func TestSiteLogs(t *testing.T) {
 	res, err = st.ReadSiteLog(SiteLogQuery{Site: "example.com", Type: "access"})
 	if err != nil || !res.Exists || res.Size != 0 || len(res.Lines) != 0 {
 		t.Fatalf("expected empty existing file after truncate, got %+v err=%v", res, err)
+	}
+}
+
+func TestFlatLayoutFallbackAndExactFilters(t *testing.T) {
+	base := t.TempDir()
+	rulesDir := filepath.Join(base, "rules")
+	if err := os.MkdirAll(rulesDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-populate with a real 1pwaf 2.x ipBlack entry to verify deduplication.
+	existing := `{"rules":[{"name":"existing-uuid","state":"on","type":"ipv4","ipv4":"10.0.0.1","ipv6":"","ipStart":"","ipEnd":"","ipGroup":"","description":"manual"}]}`
+	if err := os.WriteFile(filepath.Join(rulesDir, "ipBlack.json"), []byte(existing), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rulesDir, "urlWhite.json"), []byte(`{"rules":[]}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Flat layout: <base>/waf/*.db directly, NO db/ subdir and NO global/ dir.
+	execSQL(t, filepath.Join(base, "waf", "websites.db"),
+		`CREATE TABLE websites (id INTEGER PRIMARY KEY, value TEXT)`,
+		`INSERT INTO websites VALUES (1, 'www.example.com')`)
+	execSQL(t, filepath.Join(base, "waf", "hosts.db"),
+		`CREATE TABLE hosts (id INTEGER PRIMARY KEY, value TEXT)`,
+		`INSERT INTO hosts VALUES (1, 'www.example.com')`)
+	execSQL(t, filepath.Join(base, "waf", "ips.db"),
+		`CREATE TABLE ips (id INTEGER PRIMARY KEY, value TEXT)`,
+		`INSERT INTO ips VALUES (1, '10.0.0.1'), (2, '10.0.0.10')`)
+	execSQL(t, filepath.Join(base, "waf", "rules.db"),
+		`CREATE TABLE rules (id INTEGER PRIMARY KEY, value TEXT)`,
+		`INSERT INTO rules VALUES (1, 'defaultUrlBlack')`)
+	execSQL(t, filepath.Join(base, "waf", "rule_types.db"),
+		`CREATE TABLE rule_types (id INTEGER PRIMARY KEY, value TEXT)`,
+		`INSERT INTO rule_types VALUES (1, 'dirFilter')`)
+	execSQL(t, filepath.Join(base, "waf", "match_values.db"),
+		`CREATE TABLE match_values (id INTEGER PRIMARY KEY, value TEXT)`,
+		`INSERT INTO match_values VALUES (1, '/.env')`)
+	execSQL(t, filepath.Join(base, "waf", "uris.db"),
+		`CREATE TABLE uris (id INTEGER PRIMARY KEY, value TEXT)`,
+		`INSERT INTO uris VALUES (1, '/'), (2, '/.env')`)
+	execSQL(t, filepath.Join(base, "waf", "req_uris.db"),
+		`CREATE TABLE req_uris (id INTEGER PRIMARY KEY, value TEXT)`,
+		`INSERT INTO req_uris VALUES (1, '/'), (2, '/.env')`)
+	execSQL(t, filepath.Join(base, "waf", "user_agents.db"),
+		`CREATE TABLE user_agents (id INTEGER PRIMARY KEY, value TEXT)`,
+		`INSERT INTO user_agents VALUES (1, 'curl/8.0')`)
+
+	now := Now()
+	ts := strconv.FormatInt(now.Unix(), 10)
+	// Real 1pwaf 2.x uses action_id=2 for deny and method_id=1/2/5 for GET/POST/HEAD.
+	execSQL(t, filepath.Join(base, "waf", "attack_logs.db"),
+		`CREATE TABLE attack_logs (id INTEGER PRIMARY KEY, event_id TEXT, website_id INTEGER, ip_id INTEGER, host_id INTEGER, rule_id INTEGER, rule_type_id INTEGER, match_value_id INTEGER, nginx_log_id INTEGER, action_id INTEGER, uri_id INTEGER, req_uri_id INTEGER, ip_location_id INTEGER, is_block INTEGER, is_attack INTEGER, iso_id INTEGER, localtime DATETIME, time REAL)`,
+		`INSERT INTO attack_logs VALUES (1, 'e1', 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 0, 0, 1, 0, '2026-12-21 06:00:00', `+ts+`)`,
+		`INSERT INTO attack_logs VALUES (2, 'e2', 1, 2, 1, 1, 1, 1, 2, 2, 2, 2, 0, 0, 1, 0, '2026-12-21 06:01:00', `+ts+`)`)
+	execSQL(t, filepath.Join(base, "waf", "nginx_logs.db"),
+		`CREATE TABLE nginx_logs (id INTEGER PRIMARY KEY, event_id TEXT, method_id INTEGER, ua_id INTEGER, remote_port INTEGER, status_code INTEGER, nginx_log TEXT)`,
+		`INSERT INTO nginx_logs VALUES (1, 'e1', 5, 1, 12345, 403, 'HEAD  / HTTP/1.1\nHOST: www.example.com\n')`,
+		`INSERT INTO nginx_logs VALUES (2, 'e2', 99, 1, 12346, 403, 'POST  /.env HTTP/1.1\nHOST: www.example.com\n')`)
+
+	// Opening either <base> or <base>/db must resolve to <base>.
+	st := Open(filepath.Join(base, "db"))
+	if !st.Ready() || st.Root != base {
+		t.Fatalf("expected Open(%s/db) to resolve to %s, got root=%q ready=%v", base, base, st.Root, st.Ready())
+	}
+	if st.HasLocations() {
+		t.Fatal("expected HasLocations=false when global/location.db is absent")
+	}
+
+	// Overview map reports has_locations=false cleanly.
+	ov := st.Overview(7, 30)
+	if ov.Map.HasLocations {
+		t.Fatalf("expected overview map has_locations=false")
+	}
+
+	// Fallback actions & methods work without global/default.db.
+	fo := st.FilterOptions()
+	if len(fo.Actions) == 0 || fo.ActionLabels["deny"] != "拦截" {
+		t.Fatalf("expected fallback actions, got %+v", fo)
+	}
+	allLogs, err := st.LogList(LogQuery{Page: 1, Size: 20})
+	if err != nil || allLogs.Total != 2 {
+		t.Fatalf("LogList failed: total=%d err=%v", allLogs.Total, err)
+	}
+	// id=2 has unknown method_id=99 -> extracted from nginx_log ("POST"); id=1 has method_id=5 -> "HEAD".
+	if allLogs.Items[0].Action != "deny" || allLogs.Items[0].ActionLabel != "拦截" || allLogs.Items[0].Method != "POST" {
+		t.Fatalf("item[0] fallback mismatch: %+v", allLogs.Items[0])
+	}
+	if allLogs.Items[1].Method != "HEAD" {
+		t.Fatalf("item[1] method fallback mismatch: %+v", allLogs.Items[1])
+	}
+
+	// Exact URL "/" matches only 1 row, whereas fuzzy URL "/" matches both.
+	exactURL, err := st.LogList(LogQuery{URL: "/", ExactURL: true})
+	if err != nil || exactURL.Total != 1 || exactURL.Items[0].URI != "/" {
+		t.Fatalf("ExactURL='/' expected 1 row, got total=%d err=%v", exactURL.Total, err)
+	}
+	fuzzyURL, err := st.LogList(LogQuery{URL: "/", ExactURL: false})
+	if err != nil || fuzzyURL.Total != 2 {
+		t.Fatalf("fuzzy URL='/' expected 2 rows, got total=%d err=%v", fuzzyURL.Total, err)
+	}
+
+	// Exact IP "10.0.0.1" matches only 1 row, whereas fuzzy IP "10.0.0.1" matches both "10.0.0.1" and "10.0.0.10".
+	exactIP, err := st.LogList(LogQuery{IP: "10.0.0.1", ExactIP: true})
+	if err != nil || exactIP.Total != 1 || exactIP.Items[0].IP != "10.0.0.1" {
+		t.Fatalf("ExactIP='10.0.0.1' expected 1 row, got total=%d err=%v", exactIP.Total, err)
+	}
+	fuzzyIP, err := st.LogList(LogQuery{IP: "10.0.0.1", ExactIP: false})
+	if err != nil || fuzzyIP.Total != 2 {
+		t.Fatalf("fuzzy IP='10.0.0.1' expected 2 rows, got total=%d err=%v", fuzzyIP.Total, err)
+	}
+
+	// AddBlacklist works with flat <base>/rules, deduplicates 1pwaf 2.x ipv4, writes 2.x schema & supports IPv6.
+	blRes, err := st.AddBlacklist("ip", []string{"10.0.0.1", "10.0.0.2", "2001:db8::1"})
+	if err != nil {
+		t.Fatalf("AddBlacklist failed: %v", err)
+	}
+	if blRes.Skipped != 1 || blRes.Added != 2 || len(blRes.Invalid) != 0 {
+		t.Fatalf("unexpected blacklist result: %+v", blRes)
+	}
+	rngRes, err := st.AddBlacklist("ip_range", []string{"192.0.2.0/24"})
+	if err != nil || rngRes.Added != 1 {
+		t.Fatalf("AddBlacklist ip_range failed: %+v err=%v", rngRes, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(rulesDir, "ipBlack.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Rules []map[string]any `json:"rules"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Rules) != 4 {
+		t.Fatalf("expected 4 rules in ipBlack.json, got %d err=%v", len(doc.Rules), err)
+	}
+	if doc.Rules[1]["type"] != "ipv4" || doc.Rules[1]["ipv4"] != "10.0.0.2" {
+		t.Fatalf("unexpected ipv4 rule schema: %+v", doc.Rules[1])
+	}
+	if doc.Rules[2]["type"] != "ipv6" || doc.Rules[2]["ipv6"] != "2001:db8::1" {
+		t.Fatalf("unexpected ipv6 rule schema: %+v", doc.Rules[2])
+	}
+	if doc.Rules[3]["type"] != "ipArr" || doc.Rules[3]["ipStart"] != "192.0.2.0" || doc.Rules[3]["ipEnd"] != "192.0.2.255" {
+		t.Fatalf("unexpected ipArr rule schema: %+v", doc.Rules[3])
+	}
+}
+
+func TestHumanDuration(t *testing.T) {
+	cases := map[int64]string{
+		0:    "0 秒",
+		45:   "45 秒",
+		90:   "1 分 30 秒",
+		600:  "10 分钟",
+		3600: "1 小时",
+		5400: "1 小时 30 分钟",
+	}
+	for in, want := range cases {
+		if got := humanDuration(in); got != want {
+			t.Errorf("humanDuration(%d) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestReal8ColLocationSchemaAndSuffixSearch(t *testing.T) {
+	base := t.TempDir()
+	dbRoot := filepath.Join(base, "db")
+	// Real 1pwaf 2.x 8-column location.db schema (no city_zh/city_en, TEXT lon/lat, short province_zh).
+	execSQL(t, filepath.Join(dbRoot, "global", "location.db"),
+		`CREATE TABLE locations (id INTEGER PRIMARY KEY AUTOINCREMENT, iso TEXT, country_zh TEXT, country_en TEXT, province_zh TEXT, province_en TEXT, longitude TEXT, latitude TEXT)`,
+		`INSERT INTO locations VALUES (1, 'CN', '中国', 'China', '上海', 'Shanghai', '121.4737', '31.2304')`,
+		`INSERT INTO locations VALUES (2, 'HK', '中国', 'China', '香港', 'Hong Kong', '114.1759', '22.2842')`)
+	execSQL(t, filepath.Join(dbRoot, "waf", "attack_logs.db"),
+		`CREATE TABLE attack_logs (id INTEGER PRIMARY KEY, event_id TEXT, website_id INTEGER, ip_id INTEGER, host_id INTEGER, rule_id INTEGER, rule_type_id INTEGER, match_value_id INTEGER, nginx_log_id INTEGER, action_id INTEGER, uri_id INTEGER, req_uri_id INTEGER, ip_location_id INTEGER, is_block INTEGER, is_attack INTEGER, iso_id INTEGER, localtime DATETIME, time REAL)`,
+		`INSERT INTO attack_logs VALUES (1, 'e1', 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 1, 0, 1, 9, '2026-12-21 06:00:00', `+strconv.FormatInt(Now().Unix(), 10)+`)`)
+
+	st := Open(dbRoot)
+	d := st.loadDims("locations")
+	if len(d.locs) != 2 || d.locs[1].Longitude != 121.4737 || d.locs[2].ProvinceZH != "香港" {
+		t.Fatalf("unexpected 8-col location load: %+v", d.locs)
+	}
+	// Searching "上海市" matches "上海" stored without suffix.
+	res, err := st.LogList(LogQuery{Location: "上海市"})
+	if err != nil || res.Total != 1 {
+		t.Fatalf("expected Location='上海市' to match '上海', got total=%d err=%v", res.Total, err)
 	}
 }

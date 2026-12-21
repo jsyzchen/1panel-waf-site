@@ -14,7 +14,9 @@ type LogQuery struct {
 	Action   string
 	Host     string
 	URL      string
+	ExactURL bool
 	IP       string
+	ExactIP  bool
 	Location string
 	Start    string
 	End      string
@@ -128,8 +130,14 @@ func logWhere(d *dims, q LogQuery) (string, []any, error) {
 		add(c, a...)
 	}
 	if q.URL != "" {
-		uids := idsByLike(d.values["uris"], q.URL)
-		ruids := idsByLike(d.values["req_uris"], q.URL)
+		var uids, ruids []int64
+		if q.ExactURL {
+			uids = idsByValue(d.values["uris"], q.URL)
+			ruids = idsByValue(d.values["req_uris"], q.URL)
+		} else {
+			uids = idsByLike(d.values["uris"], q.URL)
+			ruids = idsByLike(d.values["req_uris"], q.URL)
+		}
 		parts := []string{}
 		a := []any{}
 		if len(uids) > 0 {
@@ -149,17 +157,24 @@ func logWhere(d *dims, q LogQuery) (string, []any, error) {
 		}
 	}
 	if q.IP != "" {
-		c, a := inClause("ip_id", idsByLike(d.values["ips"], q.IP))
+		var ids []int64
+		if q.ExactIP {
+			ids = idsByValue(d.values["ips"], strings.TrimSpace(q.IP))
+		} else {
+			ids = idsByLike(d.values["ips"], q.IP)
+		}
+		c, a := inClause("ip_id", ids)
 		add(c, a...)
 	}
 	if q.Location != "" {
 		low := strings.ToLower(strings.TrimSpace(q.Location))
+		alt := trimChinaAdminSuffix(low)
 		ids := []int64{}
 		for _, l := range d.locAll {
 			hay := strings.ToLower(strings.Join([]string{
 				l.CountryZH, l.CountryEN, l.ProvinceZH, l.ProvinceEN, l.CityZH, l.CityEN,
 			}, " "))
-			if strings.Contains(hay, low) {
+			if strings.Contains(hay, low) || (alt != "" && alt != low && strings.Contains(hay, alt)) {
 				ids = append(ids, l.ID)
 			}
 		}
@@ -167,6 +182,15 @@ func logWhere(d *dims, q LogQuery) (string, []any, error) {
 		add(c, a...)
 	}
 	return strings.Join(conds, " AND "), args, nil
+}
+
+func trimChinaAdminSuffix(s string) string {
+	for _, suf := range []string{"壮族自治区", "回族自治区", "维吾尔自治区", "特别行政区", "自治区", "省", "市"} {
+		if strings.HasSuffix(s, suf) && len(s) > len(suf) {
+			return strings.TrimSuffix(s, suf)
+		}
+	}
+	return s
 }
 
 func (s *Store) LogList(q LogQuery) (*LogListResult, error) {
@@ -203,11 +227,33 @@ func (s *Store) LogList(q LogQuery) (*LogListResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	res.Items = s.buildLogItems(d, rows)
+	res.Items = s.buildLogItems(d, rows, true)
 	return res, nil
 }
 
-func (s *Store) buildLogItems(d *dims, rows []map[string]any) []LogItem {
+func extractMethodFromNginxLog(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	line := raw
+	if idx := strings.IndexAny(line, "\r\n"); idx >= 0 {
+		line = line[:idx]
+	}
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return ""
+	}
+	m := strings.ToUpper(fields[0])
+	switch m {
+	case "GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH", "CONNECT", "TRACE":
+		return m
+	default:
+		return ""
+	}
+}
+
+func (s *Store) buildLogItems(d *dims, rows []map[string]any, includeRawLog bool) []LogItem {
 	nginxIDs := make([]int64, 0, len(rows))
 	for _, r := range rows {
 		if id := toInt64(r["nginx_log_id"]); id > 0 {
@@ -217,7 +263,11 @@ func (s *Store) buildLogItems(d *dims, rows []map[string]any) []LogItem {
 	ngMap := map[int64]map[string]any{}
 	if len(nginxIDs) > 0 {
 		if ndb, err := s.sqlDB("waf/nginx_logs.db", false); err == nil {
-			ngMap = queryRowsByIDBatched(ndb, "nginx_logs", "*", nginxIDs)
+			cols := "id, method_id, ua_id, remote_port, status_code"
+			if includeRawLog || len(d.values["methods"]) == 0 {
+				cols = "*"
+			}
+			ngMap = queryRowsByIDBatched(ndb, "nginx_logs", cols, nginxIDs)
 			ndb.Close()
 		}
 	}
@@ -253,7 +303,12 @@ func (s *Store) buildLogItems(d *dims, rows []map[string]any) []LogItem {
 			it.Method = d.val("methods", toInt64(nl["method_id"]))
 			it.StatusCode = toInt64(nl["status_code"])
 			it.RemotePort = toInt64(nl["remote_port"])
-			it.NginxLog = toString(nl["nginx_log"])
+			if includeRawLog {
+				it.NginxLog = toString(nl["nginx_log"])
+			}
+			if it.Method == "" {
+				it.Method = extractMethodFromNginxLog(toString(nl["nginx_log"]))
+			}
 			if it.UserAgent == "" {
 				it.UserAgent = d.val("user_agents", toInt64(nl["ua_id"]))
 			}
@@ -283,7 +338,7 @@ func (s *Store) LogsExport(q LogQuery) ([][]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	items := s.buildLogItems(d, rows)
+	items := s.buildLogItems(d, rows, false)
 	out := make([][]string, 0, len(items)+1)
 	out = append(out, head)
 	for _, it := range items {

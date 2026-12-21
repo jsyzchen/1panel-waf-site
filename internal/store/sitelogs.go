@@ -66,11 +66,16 @@ func DetectSitesDir(dbRoot string) string {
 	}
 	cands := make([]string, 0, 10)
 	if dbRoot != "" {
+		base := dbRoot
+		if abs, err := filepath.Abs(dbRoot); err == nil {
+			base = abs
+		}
 		// Standard 1Panel layout: <openresty>/1pwaf/data/db -> <openresty>/www/sites
-		openrestyRoot := filepath.Dir(filepath.Dir(filepath.Dir(dbRoot)))
+		openrestyRoot := filepath.Dir(filepath.Dir(filepath.Dir(base)))
 		cands = append(cands,
 			filepath.Join(openrestyRoot, "www", "sites"),
-			filepath.Join(filepath.Dir(dbRoot), "sites"),
+			filepath.Join(filepath.Dir(base), "sites"),
+			filepath.Join(base, "sites"),
 		)
 	}
 	cands = append(cands, "/sites", "/opt/1panel/www/sites")
@@ -189,7 +194,7 @@ func (s *Store) SiteLogSites() SiteListResult {
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if !e.IsDir() || strings.HasPrefix(name, ".") || !isValidSiteName(name) {
+		if strings.HasPrefix(name, ".") || !isValidSiteName(name) || !isDir(filepath.Join(s.SitesDir, name)) {
 			continue
 		}
 		info := SiteLogInfo{Name: name}

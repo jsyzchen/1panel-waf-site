@@ -1,13 +1,13 @@
 package api
 
 import (
-	"crypto/subtle"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -17,16 +17,19 @@ import (
 	"1panel-waf-site/internal/web"
 )
 
-// Options configures optional server middleware such as HTTP Basic Auth.
+// Options configures optional server middleware such as login / HTTP Basic authentication.
 type Options struct {
-	AuthUser string
-	AuthPass string
+	AuthUser      string
+	AuthPass      string
+	SessionSecret string
 }
 
 type Server struct {
-	st   *store.Store
-	mux  *http.ServeMux
-	opts Options
+	st         *store.Store
+	mux        *http.ServeMux
+	opts       Options
+	sessionKey []byte
+	limiter    *loginLimiter
 }
 
 func New(st *store.Store, opts ...Options) http.Handler {
@@ -34,7 +37,13 @@ func New(st *store.Store, opts ...Options) http.Handler {
 	if len(opts) > 0 {
 		o = opts[0]
 	}
-	s := &Server{st: st, mux: http.NewServeMux(), opts: o}
+	s := &Server{
+		st:         st,
+		mux:        http.NewServeMux(),
+		opts:       o,
+		sessionKey: deriveSessionKey(o.SessionSecret, o.AuthUser, o.AuthPass),
+		limiter:    newLoginLimiter(),
+	}
 	s.routes()
 	return s
 }
@@ -44,11 +53,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 	w.Header().Set("Referrer-Policy", "same-origin")
 
-	if s.opts.AuthUser != "" && s.opts.AuthPass != "" && r.URL.Path != "/healthz" {
-		if !s.checkBasicAuth(r) {
-			w.Header().Set("WWW-Authenticate", `Basic realm="1panel-waf-site"`)
+	if s.authEnabled() && !isPublicPath(r.URL.Path) {
+		if !s.isAuthenticated(r) {
 			if strings.HasPrefix(r.URL.Path, "/api/") {
-				writeError(w, http.StatusUnauthorized, "需要认证")
+				writeError(w, http.StatusUnauthorized, "需要登录认证")
+			} else if r.Method == http.MethodGet || r.Method == http.MethodHead {
+				target := "/login"
+				if r.URL.Path != "/" && r.URL.Path != "/index.html" && !strings.HasPrefix(r.URL.Path, "/assets/") {
+					target = "/login?next=" + url.QueryEscape(r.URL.RequestURI())
+				}
+				http.Redirect(w, r, target, http.StatusFound)
 			} else {
 				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			}
@@ -62,16 +76,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		log.Printf("%s %s -> %d (%s)", r.Method, r.URL.RequestURI(), sw.status, time.Since(start).Round(time.Millisecond))
 	}
-}
-
-func (s *Server) checkBasicAuth(r *http.Request) bool {
-	u, p, ok := r.BasicAuth()
-	if !ok {
-		return false
-	}
-	uOK := subtle.ConstantTimeCompare([]byte(u), []byte(s.opts.AuthUser)) == 1
-	pOK := subtle.ConstantTimeCompare([]byte(p), []byte(s.opts.AuthPass)) == 1
-	return uOK && pOK
 }
 
 type statusWriter struct {
@@ -89,6 +93,10 @@ func (w *statusWriter) WriteHeader(code int) {
 }
 
 func (s *Server) routes() {
+	s.mux.HandleFunc("GET /login", s.handleLoginPage)
+	s.mux.HandleFunc("GET /api/auth/me", s.handleAuthMe)
+	s.mux.HandleFunc("POST /api/auth/login", s.handleAuthLogin)
+	s.mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
 	s.mux.HandleFunc("GET /api/status", s.handleStatus)
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
 	s.mux.HandleFunc("GET /api/overview", s.handleOverview)
@@ -113,7 +121,7 @@ func (s *Server) routes() {
 			writeError(w, http.StatusNotFound, "not found")
 			return
 		}
-		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+		if r.URL.Path == "/" || r.URL.Path == "/index.html" || r.URL.Path == "/login.html" {
 			w.Header().Set("Cache-Control", "no-cache")
 		} else if strings.HasPrefix(r.URL.Path, "/assets/") {
 			w.Header().Set("Cache-Control", "public, max-age=86400")
@@ -152,15 +160,22 @@ func queryInt(r *http.Request, name string, def int) int {
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	now := store.Now()
 	_, offset := now.Zone()
+	user := ""
+	if s.authEnabled() && s.isAuthenticated(r) {
+		user = s.opts.AuthUser
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ready":       s.st.Ready(),
-		"read_only":   s.st.ReadOnly,
-		"db_root":     s.st.Root,
-		"sites_ready": s.st.SitesReady(),
-		"sites_dir":   s.st.SitesDir,
-		"now":         now.Format("2006-01-02 15:04:05"),
-		"tz":          store.Timezone(),
-		"tz_offset":   offset,
+		"ready":           s.st.Ready(),
+		"locations_ready": s.st.HasLocations(),
+		"read_only":       s.st.ReadOnly,
+		"db_root":         s.st.Root,
+		"sites_ready":     s.st.SitesReady(),
+		"sites_dir":       s.st.SitesDir,
+		"now":             now.Format("2006-01-02 15:04:05"),
+		"tz":              store.Timezone(),
+		"tz_offset":       offset,
+		"auth_enabled":    s.authEnabled(),
+		"username":        user,
 	})
 }
 
@@ -212,6 +227,15 @@ func (s *Server) handleFilters(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, fo)
 }
 
+func queryBool(r *http.Request, name string) bool {
+	switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get(name))) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) parseLogQuery(r *http.Request) store.LogQuery {
 	q := r.URL.Query()
 	return store.LogQuery{
@@ -223,7 +247,9 @@ func (s *Server) parseLogQuery(r *http.Request) store.LogQuery {
 		Action:   q.Get("action"),
 		Host:     q.Get("host"),
 		URL:      q.Get("url"),
+		ExactURL: queryBool(r, "exact_url"),
 		IP:       q.Get("ip"),
+		ExactIP:  queryBool(r, "exact_ip"),
 		Location: q.Get("location"),
 		Start:    q.Get("start"),
 		End:      q.Get("end"),

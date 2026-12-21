@@ -67,6 +67,130 @@ func TestBasicAuthAndReadOnly(t *testing.T) {
 	}
 }
 
+func TestWebLoginFlow(t *testing.T) {
+	st := store.Open("")
+	h := New(st, Options{AuthUser: "admin", AuthPass: "secret123", SessionSecret: "fixed-secret"})
+
+	// Unauthenticated browser navigation redirects to /login (no Basic Auth popup)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/login" {
+		t.Fatalf("GET / without auth expected 302 -> /login, got %d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec.Header().Get("WWW-Authenticate") != "" {
+		t.Fatalf("expected no WWW-Authenticate header, got %q", rec.Header().Get("WWW-Authenticate"))
+	}
+
+	// /login and its static assets are publicly accessible
+	for _, p := range []string{"/login", "/login.css", "/login.js"} {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", p, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s expected 200, got %d", p, rec.Code)
+		}
+	}
+
+	// Wrong password returns 401 without WWW-Authenticate
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"admin","password":"wrong"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "127.0.0.1:12345"
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") != "" {
+		t.Fatalf("invalid login expected 401 without WWW-Authenticate, got %d", rec.Code)
+	}
+
+	// Valid login issues HttpOnly session cookie
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"admin","password":"secret123","remember":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "127.0.0.1:12345"
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid login expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	var sess *http.Cookie
+	for _, c := range cookies {
+		if c.Name == sessionCookieName {
+			sess = c
+			break
+		}
+	}
+	if sess == nil || !sess.HttpOnly || sess.MaxAge != int(sessionTTLRemember.Seconds()) {
+		t.Fatalf("expected HttpOnly remember session cookie, got %+v", sess)
+	}
+
+	// Authenticated /api/status succeeds with session cookie and returns auth metadata
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/status", nil)
+	req.AddCookie(sess)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"auth_enabled":true`) || !strings.Contains(rec.Body.String(), `"username":"admin"`) {
+		t.Fatalf("GET /api/status with cookie unexpected: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Authenticated GET /login redirects back to /
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/login", nil)
+	req.AddCookie(sess)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
+		t.Fatalf("authenticated GET /login expected 302 -> /, got %d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// Tampered cookie is rejected
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/api/status", nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: sess.Value + "x"})
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("tampered cookie expected 401, got %d", rec.Code)
+	}
+
+	// Logout clears cookie
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/auth/logout", nil)
+	req.AddCookie(sess)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/auth/logout expected 200, got %d", rec.Code)
+	}
+
+	// Open redirect prevention
+	for _, bad := range []string{"//evil.com", "https://evil.com", "/login", "/login?x=1", `\/evil.com`} {
+		if got := safeNextURL(bad); got != "/" {
+			t.Fatalf("safeNextURL(%q) = %q, want /", bad, got)
+		}
+	}
+
+	// Rate limit kicks in after repeated failures
+	for i := 0; i < loginMaxFailures; i++ {
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"admin","password":"bad"}`))
+		req.RemoteAddr = "10.0.0.9:5555"
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d expected 401, got %d", i+1, rec.Code)
+		}
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"admin","password":"secret123"}`))
+	req.RemoteAddr = "10.0.0.9:5555"
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after max failures, got %d", rec.Code)
+	}
+
+	// When auth is disabled, /login redirects straight to /
+	hNoAuth := New(st)
+	rec = httptest.NewRecorder()
+	hNoAuth.ServeHTTP(rec, httptest.NewRequest("GET", "/login", nil))
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
+		t.Fatalf("GET /login without auth enabled expected 302 -> /, got %d", rec.Code)
+	}
+}
+
 func TestStaticAndDemoEndpoints(t *testing.T) {
 	st := store.Open("../../demo/data/db")
 	h := New(st)

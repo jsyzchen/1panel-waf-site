@@ -80,7 +80,13 @@ func main() {
 	}
 	if *dbDir == "" {
 		if dataDir := strings.TrimSpace(os.Getenv("WAF_DATA_DIR")); dataDir != "" {
-			*dbDir = filepath.Join(dataDir, "db")
+			if candidate := filepath.Join(dataDir, "db"); store.IsWAFDir(candidate) {
+				*dbDir = candidate
+			} else if store.IsWAFDir(dataDir) {
+				*dbDir = dataDir
+			} else {
+				*dbDir = candidate
+			}
 		}
 	}
 	ro := *readOnly || envBool("WAF_READ_ONLY")
@@ -93,14 +99,15 @@ func main() {
 
 	authUser := os.Getenv("WAF_AUTH_USER")
 	authPass := os.Getenv("WAF_AUTH_PASS")
+	sessionSecret := os.Getenv("WAF_SESSION_SECRET")
 	authEnabled := authUser != "" && authPass != ""
 
-	log.Printf("1panel-waf-site: listening on %s, db=%q (ready=%v), sites=%q (ready=%v), readonly=%v, auth=%v, tz=%s",
-		*listen, st.Root, st.Ready(), st.SitesDir, st.SitesReady(), st.ReadOnly, authEnabled, time.Local.String())
+	log.Printf("1panel-waf-site: listening on %s, db=%q (ready=%v, locations=%v), sites=%q (ready=%v), readonly=%v, auth=%v, tz=%s",
+		*listen, st.Root, st.Ready(), st.HasLocations(), st.SitesDir, st.SitesReady(), st.ReadOnly, authEnabled, time.Local.String())
 
 	srv := &http.Server{
 		Addr:              *listen,
-		Handler:           api.New(st, api.Options{AuthUser: authUser, AuthPass: authPass}),
+		Handler:           api.New(st, api.Options{AuthUser: authUser, AuthPass: authPass, SessionSecret: sessionSecret}),
 		ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,

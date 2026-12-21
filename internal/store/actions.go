@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -17,13 +18,35 @@ type BlacklistResult struct {
 	File    string   `json:"file"`
 }
 
-// rulesDir is <1pwaf/data>/rules — the same directory 1pwaf reads its
-// black/white list json from (data/db is the DB root, its parent is data).
+// rulesDir locates 1pwaf's rules/ directory for both standard `<data>/db`
+// (sibling `<data>/rules`) and flat `<data>` (child `<data>/rules`) layouts.
 func (s *Store) rulesDir() string {
 	if s.Root == "" {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(s.Root), "rules")
+	clean := filepath.Clean(s.Root)
+	cands := []string{
+		filepath.Join(filepath.Dir(clean), "rules"),
+		filepath.Join(clean, "rules"),
+	}
+	if !strings.EqualFold(filepath.Base(clean), "db") {
+		cands[0], cands[1] = cands[1], cands[0]
+	}
+	for _, c := range cands {
+		if isDir(c) {
+			return c
+		}
+	}
+	return cands[0]
+}
+
+func newRuleUUID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 func ipv4ToInt(s string) (uint32, bool) {
@@ -136,9 +159,32 @@ func (s *Store) AddBlacklist(kind string, values []string) (*BlacklistResult, er
 	seenURL := map[string]bool{}
 	for _, r := range rules {
 		if m, ok := r.(map[string]any); ok {
-			s1, _ := m["start"].(string)
-			e1, _ := m["end"].(string)
-			if s1 != "" {
+			// 1pwaf 2.x single IPv4
+			if v4, _ := m["ipv4"].(string); strings.TrimSpace(v4) != "" {
+				v4 = strings.TrimSpace(v4)
+				seenIP[v4+"-"+v4] = true
+			}
+			// 1pwaf 2.x single IPv6
+			if v6, _ := m["ipv6"].(string); strings.TrimSpace(v6) != "" {
+				if ip := net.ParseIP(strings.TrimSpace(v6)); ip != nil {
+					seenIP["v6:"+ip.String()] = true
+				}
+			}
+			// 1pwaf 2.x IP range (ipStart / ipEnd)
+			if s1, _ := m["ipStart"].(string); strings.TrimSpace(s1) != "" {
+				s1 = strings.TrimSpace(s1)
+				e1, _ := m["ipEnd"].(string)
+				e1 = strings.TrimSpace(e1)
+				if e1 == "" {
+					e1 = s1
+				}
+				seenIP[s1+"-"+e1] = true
+			}
+			// Legacy format (start / end)
+			if s1, _ := m["start"].(string); strings.TrimSpace(s1) != "" {
+				s1 = strings.TrimSpace(s1)
+				e1, _ := m["end"].(string)
+				e1 = strings.TrimSpace(e1)
 				if e1 == "" {
 					e1 = s1
 				}
@@ -161,8 +207,59 @@ func (s *Store) AddBlacklist(kind string, values []string) (*BlacklistResult, er
 				res.Skipped++
 				continue
 			}
-			entry = map[string]any{"state": "on", "name": "来自 WAF 拦截记录", "type": "dirFilter", "rule": v}
+			entry = map[string]any{
+				"name":        newRuleUUID(),
+				"state":       "on",
+				"type":        "dirFilter",
+				"rule":        v,
+				"description": "来自 WAF 拦截记录",
+			}
 			seenURL[v] = true
+		} else if kind == "ip" && !strings.ContainsAny(v, "/-") {
+			ip := net.ParseIP(v)
+			if ip == nil {
+				res.Invalid = append(res.Invalid, v+": IP 格式不对: "+v)
+				continue
+			}
+			if v4 := ip.To4(); v4 != nil {
+				addr := v4.String()
+				key := addr + "-" + addr
+				if seenIP[key] {
+					res.Skipped++
+					continue
+				}
+				entry = map[string]any{
+					"name":        newRuleUUID(),
+					"state":       "on",
+					"type":        "ipv4",
+					"ipv4":        addr,
+					"ipv6":        "",
+					"ipStart":     "",
+					"ipEnd":       "",
+					"ipGroup":     "",
+					"description": "来自 WAF 拦截记录",
+				}
+				seenIP[key] = true
+			} else {
+				addr := ip.String()
+				key := "v6:" + addr
+				if seenIP[key] {
+					res.Skipped++
+					continue
+				}
+				entry = map[string]any{
+					"name":        newRuleUUID(),
+					"state":       "on",
+					"type":        "ipv6",
+					"ipv4":        "",
+					"ipv6":        addr,
+					"ipStart":     "",
+					"ipEnd":       "",
+					"ipGroup":     "",
+					"description": "来自 WAF 拦截记录",
+				}
+				seenIP[key] = true
+			}
 		} else {
 			start, end, err := ipRange(v)
 			if err != nil {
@@ -174,7 +271,31 @@ func (s *Store) AddBlacklist(kind string, values []string) (*BlacklistResult, er
 				res.Skipped++
 				continue
 			}
-			entry = map[string]any{"state": "on", "name": "来自 WAF 拦截记录", "type": "ipArr", "start": start, "end": end}
+			if start == end {
+				entry = map[string]any{
+					"name":        newRuleUUID(),
+					"state":       "on",
+					"type":        "ipv4",
+					"ipv4":        start,
+					"ipv6":        "",
+					"ipStart":     "",
+					"ipEnd":       "",
+					"ipGroup":     "",
+					"description": "来自 WAF 拦截记录",
+				}
+			} else {
+				entry = map[string]any{
+					"name":        newRuleUUID(),
+					"state":       "on",
+					"type":        "ipArr",
+					"ipv4":        "",
+					"ipv6":        "",
+					"ipStart":     start,
+					"ipEnd":       end,
+					"ipGroup":     "",
+					"description": "来自 WAF 拦截记录",
+				}
+			}
 			seenIP[key] = true
 		}
 		rules = append(rules, entry)
