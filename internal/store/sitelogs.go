@@ -197,14 +197,14 @@ func (s *Store) SiteLogSites() SiteListResult {
 			if st, err := os.Stat(p); err == nil && !st.IsDir() {
 				info.HasAccess = true
 				info.AccessSize = st.Size()
-				info.AccessModTime = st.ModTime().Format("2006-01-02 15:04:05")
+				info.AccessModTime = FormatTime(st.ModTime())
 			}
 		}
 		if p, err := s.resolveSiteLogPath(name, "error"); err == nil {
 			if st, err := os.Stat(p); err == nil && !st.IsDir() {
 				info.HasError = true
 				info.ErrorSize = st.Size()
-				info.ErrorModTime = st.ModTime().Format("2006-01-02 15:04:05")
+				info.ErrorModTime = FormatTime(st.ModTime())
 			}
 		}
 		res.Sites = append(res.Sites, info)
@@ -257,7 +257,7 @@ func (s *Store) ReadSiteLog(q SiteLogQuery) (*SiteLogResult, error) {
 	}
 	res.Exists = true
 	res.Size = st.Size()
-	res.ModTime = st.ModTime().Format("2006-01-02 15:04:05")
+	res.ModTime = FormatTime(st.ModTime())
 	if st.Size() == 0 {
 		return res, nil
 	}

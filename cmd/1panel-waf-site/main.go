@@ -68,13 +68,11 @@ func main() {
 	readOnly := flag.Bool("readonly", false, "disable write actions such as clear/unblock/blacklist (or set WAF_READ_ONLY=true)")
 	flag.Parse()
 
-	// Respect TZ env var when set; default to Asia/Shanghai to match 1Panel WAF localtime.
+	// Respect TZ env var (from process env or .env); default to Asia/Shanghai (Beijing time).
 	tzName := strings.TrimSpace(os.Getenv("TZ"))
-	if tzName == "" {
-		tzName = "Asia/Shanghai"
-	}
-	if loc, err := time.LoadLocation(tzName); err == nil {
-		time.Local = loc
+	if _, err := store.SetTimezone(tzName); err != nil {
+		log.Printf("1panel-waf-site: invalid TZ %q (%v), falling back to %s", tzName, err, store.DefaultTimezone)
+		_, _ = store.SetTimezone(store.DefaultTimezone)
 	}
 
 	if *dbDir == "" {

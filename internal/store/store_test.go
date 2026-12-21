@@ -42,7 +42,16 @@ func TestActionLabel(t *testing.T) {
 }
 
 func TestBlockExpire(t *testing.T) {
-	future := time.Now().Add(time.Hour)
+	prevTZ := Timezone()
+	t.Cleanup(func() { _, _ = SetTimezone(prevTZ) })
+	if _, err := SetTimezone(""); err != nil {
+		t.Fatalf("SetTimezone default failed: %v", err)
+	}
+	if Timezone() != DefaultTimezone {
+		t.Fatalf("expected default timezone %q, got %q", DefaultTimezone, Timezone())
+	}
+
+	future := Now().Add(time.Hour)
 	if _, remain, _, _ := blockExpire(future.UnixMilli(), ""); remain <= 0 {
 		t.Fatalf("ms timestamp should have positive remain, got %d", remain)
 	}
@@ -52,8 +61,111 @@ func TestBlockExpire(t *testing.T) {
 	if _, _, _, display := blockExpire(0, ""); display != "永久" {
 		t.Fatalf("zero blocking_time should be permanent, got %q", display)
 	}
-	if _, remain, _, _ := blockExpire(60, time.Now().Add(-time.Hour).Format("2006-01-02 15:04:05")); remain >= 0 {
+	if _, remain, _, _ := blockExpire(60, Now().Add(-time.Hour).Format("2006-01-02 15:04:05")); remain >= 0 {
 		t.Fatalf("expired duration should have negative remain, got %d", remain)
+	}
+	// Go time.Time.String() UTC format (previously produced by toString on DATETIME columns)
+	// must parse cleanly and convert to default Beijing time (+08:00).
+	exp, _, created, display := blockExpire(1800, "2026-12-21 01:56:51 +0000 UTC")
+	if created != "2026-12-21 09:56:51" || exp != "2026-12-21 10:26:51" || display != "30 分钟" {
+		t.Fatalf("utc string parse mismatch: created=%q exp=%q display=%q", created, exp, display)
+	}
+	// RFC3339 UTC string converts to configured timezone.
+	exp, _, created, display = blockExpire(600, "2026-12-21T01:56:51Z")
+	if created != "2026-12-21 09:56:51" || exp != "2026-12-21 10:06:51" || display != "10 分钟" {
+		t.Fatalf("rfc3339 utc parse mismatch: created=%q exp=%q display=%q", created, exp, display)
+	}
+	// Positive blocking_time with unparseable/empty create_date must NEVER display "永久".
+	if exp, _, _, display := blockExpire(600, ""); exp != "" || display != "10 分钟" {
+		t.Fatalf("positive blocking_time without create_date got exp=%q display=%q, want 10 分钟", exp, display)
+	}
+
+	// Custom timezone via SetTimezone (e.g. TZ=Asia/Tokyo -> UTC+9) must take effect.
+	if _, err := SetTimezone("Asia/Tokyo"); err != nil {
+		t.Fatalf("SetTimezone Asia/Tokyo failed: %v", err)
+	}
+	exp, _, created, display = blockExpire(1800, "2026-12-21 01:56:51 +0000 UTC")
+	if created != "2026-12-21 10:56:51" || exp != "2026-12-21 11:26:51" || display != "30 分钟" {
+		t.Fatalf("Asia/Tokyo conversion mismatch: created=%q exp=%q display=%q", created, exp, display)
+	}
+	// Invalid timezone returns an error and leaves the current timezone unchanged.
+	if _, err := SetTimezone("Invalid/Timezone_XYZ"); err == nil {
+		t.Fatal("expected error for invalid timezone")
+	}
+	if Timezone() != "Asia/Tokyo" {
+		t.Fatalf("invalid timezone should not overwrite current tz, got %q", Timezone())
+	}
+}
+
+func TestBlockListDateTimeColumnConfiguredTimezone(t *testing.T) {
+	prevTZ := Timezone()
+	t.Cleanup(func() { _, _ = SetTimezone(prevTZ) })
+	if _, err := SetTimezone(""); err != nil {
+		t.Fatalf("SetTimezone default failed: %v", err)
+	}
+
+	base := t.TempDir()
+	dbRoot := filepath.Join(base, "db")
+	execSQL(t, filepath.Join(dbRoot, "waf", "attack_logs.db"),
+		`CREATE TABLE attack_logs (id INTEGER PRIMARY KEY, rule_id INTEGER, ip_location_id INTEGER)`,
+		`INSERT INTO attack_logs VALUES (1, 1, 1)`)
+	execSQL(t, filepath.Join(dbRoot, "waf", "ips.db"),
+		`CREATE TABLE ips (id INTEGER PRIMARY KEY, value TEXT)`,
+		`INSERT INTO ips VALUES (1, '180.175.164.207')`)
+	execSQL(t, filepath.Join(dbRoot, "waf", "rules.db"),
+		`CREATE TABLE rules (id INTEGER PRIMARY KEY, value TEXT)`,
+		`INSERT INTO rules VALUES (1, 'notFoundCount')`)
+	execSQL(t, filepath.Join(dbRoot, "global", "location.db"),
+		`CREATE TABLE locations (id INTEGER PRIMARY KEY, iso TEXT, country_zh TEXT, country_en TEXT, province_zh TEXT, province_en TEXT, city_zh TEXT, city_en TEXT, longitude REAL, latitude REAL)`,
+		`INSERT INTO locations VALUES (1, 'CN', '中国', 'China', '上海', 'Shanghai', '上海', 'Shanghai', 121.47, 31.23)`)
+
+	// Simulate real 1pwaf schema where create_date is DATETIME (UTC, like SQLite CURRENT_TIMESTAMP).
+	nowUTC := time.Now().UTC().Truncate(time.Second)
+	activeUTC := nowUTC.Add(-5 * time.Minute)
+	expiredUTC := nowUTC.Add(-2 * time.Hour)
+	execSQL(t, filepath.Join(dbRoot, "waf", "block_ips.db"),
+		`CREATE TABLE block_ips (id INTEGER PRIMARY KEY, event_id TEXT, ip_id INTEGER, is_block INTEGER, blocking_time INTEGER, attack_log_id INTEGER, create_date DATETIME DEFAULT CURRENT_TIMESTAMP)`,
+		`INSERT INTO block_ips VALUES (1, 'blk-1', 1, 1, 1800, 1, '`+activeUTC.Format("2006-01-02 15:04:05")+`')`,
+		`INSERT INTO block_ips VALUES (2, 'blk-2', 1, 1, 600, 1, '`+expiredUTC.Format("2006-01-02 15:04:05")+`')`)
+
+	st := Open(dbRoot)
+	res, err := st.BlockList(BlockQuery{Page: 1, Size: 20})
+	if err != nil {
+		t.Fatalf("BlockList error: %v", err)
+	}
+	if len(res.Items) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(res.Items))
+	}
+
+	// Items are sorted by ID DESC: index 0 is id=2 (expired), index 1 is id=1 (active).
+	expired := res.Items[0]
+	active := res.Items[1]
+
+	wantActiveTime := activeUTC.In(TimeLocation()).Format("2006-01-02 15:04:05")
+	wantActiveExp := activeUTC.Add(30 * time.Minute).In(TimeLocation()).Format("2006-01-02 15:04:05")
+	if active.Time != wantActiveTime || active.ExpireAt != wantActiveExp {
+		t.Fatalf("active time mismatch: got time=%q exp=%q, want time=%q exp=%q",
+			active.Time, active.ExpireAt, wantActiveTime, wantActiveExp)
+	}
+	if active.Status != "blocking" || active.StatusLabel != "封禁中" || active.BlockingDisplay != "30 分钟" {
+		t.Fatalf("active block unexpected: %+v", active)
+	}
+
+	wantExpiredTime := expiredUTC.In(TimeLocation()).Format("2006-01-02 15:04:05")
+	if expired.Time != wantExpiredTime || expired.Status != "free" || expired.StatusLabel != "已解封" || expired.BlockingDisplay != "10 分钟" {
+		t.Fatalf("expired block unexpected: %+v (want time=%q)", expired, wantExpiredTime)
+	}
+
+	// Switching TZ to UTC changes display time without changing blocking status.
+	if _, err := SetTimezone("UTC"); err != nil {
+		t.Fatalf("SetTimezone UTC failed: %v", err)
+	}
+	resUTC, err := st.BlockList(BlockQuery{Page: 1, Size: 20})
+	if err != nil {
+		t.Fatalf("BlockList UTC error: %v", err)
+	}
+	if resUTC.Items[1].Time != activeUTC.Format("2006-01-02 15:04:05") || resUTC.Items[1].Status != "blocking" {
+		t.Fatalf("UTC mode unexpected: %+v", resUTC.Items[1])
 	}
 }
 
@@ -171,7 +283,7 @@ func createTestTree(t *testing.T) *Store {
 		`CREATE TABLE locations (id INTEGER PRIMARY KEY, iso TEXT, country_zh TEXT, country_en TEXT, province_zh TEXT, province_en TEXT, city_zh TEXT, city_en TEXT, longitude REAL, latitude REAL)`,
 		`INSERT INTO locations VALUES (1, 'CN', '中国', 'China', '广东省', 'Guangdong', '广州市', 'Guangzhou', 113.27, 23.13)`)
 
-	now := time.Now()
+	now := Now()
 	today := now.Format("2006-01-02")
 	execSQL(t, filepath.Join(dbRoot, "waf", "waf_stat.db"),
 		`CREATE TABLE waf_stat (id INTEGER PRIMARY KEY, day TEXT, req_count INTEGER, attack_count INTEGER, count4xx INTEGER, count5xx INTEGER)`,
@@ -215,7 +327,7 @@ func TestStoreEndToEndAndExports(t *testing.T) {
 		t.Fatalf("unexpected overview: %+v", ov)
 	}
 
-	today := time.Now().Format("2006-01-02")
+	today := Now().Format("2006-01-02")
 	rep, err := st.AttackReport(today, today)
 	if err != nil || rep.Total != 1 || len(rep.IP) != 1 || rep.IP[0].Name != "192.0.2.10" {
 		t.Fatalf("unexpected attack report: %+v err=%v", rep, err)

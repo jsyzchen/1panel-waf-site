@@ -39,17 +39,40 @@ type BlockListResult struct {
 	Items    []BlockItem `json:"items"`
 }
 
-// parseWafTime accepts the formats sqlite drivers produce for create_date.
+var (
+	wafTimeWithZoneLayouts = []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05.999999999 -0700 MST",
+		"2006-01-02 15:04:05 -0700 MST",
+		"2006-01-02 15:04:05.999999999 -0700",
+		"2006-01-02 15:04:05 -0700",
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05Z07:00",
+	}
+	wafTimeLocalLayouts = []string{
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05.999999999",
+		"2006-01-02T15:04:05",
+	}
+)
+
+// parseWafTime accepts the formats sqlite drivers produce for create_date and
+// converts timezone-aware timestamps to the configured display timezone.
 func parseWafTime(s string) (time.Time, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return time.Time{}, false
 	}
-	for _, layout := range []string{
-		"2006-01-02 15:04:05", "2006-01-02T15:04:05",
-		time.RFC3339Nano, time.RFC3339,
-	} {
-		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+	loc := TimeLocation()
+	for _, layout := range wafTimeWithZoneLayouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.In(loc), true
+		}
+	}
+	for _, layout := range wafTimeLocalLayouts {
+		if t, err := time.ParseInLocation(layout, s, loc); err == nil {
 			return t, true
 		}
 	}
@@ -59,22 +82,27 @@ func parseWafTime(s string) (time.Time, bool) {
 // blockExpire normalises the various blocking_time meanings seen in the wild:
 // ms timestamp, second timestamp, or a duration (seconds) based on create_date.
 func blockExpire(v int64, createDate string) (expireAt string, remain int64, created string, display string) {
-	now := time.Now()
+	loc := TimeLocation()
+	now := Now()
 	createdAt, ok := parseWafTime(createDate)
 	created = createDate
 	if ok {
-		created = createdAt.Format("2006-01-02 15:04:05")
+		created = FormatTime(createdAt)
 	}
 	switch {
 	case v > 1_000_000_000_000:
-		t := time.UnixMilli(v)
-		return t.Format("2006-01-02 15:04:05"), int64(t.Sub(now).Seconds()), created, t.Format("2006-01-02 15:04:05")
+		t := time.UnixMilli(v).In(loc)
+		ts := FormatTime(t)
+		return ts, int64(t.Sub(now).Seconds()), created, ts
 	case v > 1_000_000_000:
-		t := time.Unix(v, 0)
-		return t.Format("2006-01-02 15:04:05"), int64(t.Sub(now).Seconds()), created, t.Format("2006-01-02 15:04:05")
+		t := time.Unix(v, 0).In(loc)
+		ts := FormatTime(t)
+		return ts, int64(t.Sub(now).Seconds()), created, ts
 	case v > 0 && ok:
-		end := createdAt.Add(time.Duration(v) * time.Second)
-		return end.Format("2006-01-02 15:04:05"), int64(end.Sub(now).Seconds()), created, humanDuration(v)
+		end := createdAt.Add(time.Duration(v) * time.Second).In(loc)
+		return FormatTime(end), int64(end.Sub(now).Seconds()), created, humanDuration(v)
+	case v > 0:
+		return "", 0, created, humanDuration(v)
 	}
 	return "", 0, created, "永久"
 }

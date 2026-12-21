@@ -34,9 +34,82 @@ import (
 	"strings"
 	"sync"
 	"time"
+	_ "time/tzdata"
 
 	_ "modernc.org/sqlite"
 )
+
+// DefaultTimezone is used when TZ is not configured.
+const DefaultTimezone = "Asia/Shanghai"
+
+var (
+	locMu      sync.RWMutex
+	displayLoc = initialLocation()
+)
+
+func fallbackDefaultLocation() *time.Location {
+	if loc, err := time.LoadLocation(DefaultTimezone); err == nil {
+		return loc
+	}
+	return time.FixedZone(DefaultTimezone, 8*3600)
+}
+
+func initialLocation() *time.Location {
+	if tz := strings.TrimSpace(os.Getenv("TZ")); tz != "" {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			return loc
+		}
+	}
+	return fallbackDefaultLocation()
+}
+
+// SetTimezone configures the timezone used for all web display times and date ranges.
+// An empty name selects DefaultTimezone (Asia/Shanghai).
+func SetTimezone(name string) (*time.Location, error) {
+	tz := strings.TrimSpace(name)
+	if tz == "" {
+		tz = DefaultTimezone
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		if tz == DefaultTimezone {
+			loc = time.FixedZone(DefaultTimezone, 8*3600)
+		} else {
+			return nil, err
+		}
+	}
+	locMu.Lock()
+	displayLoc = loc
+	locMu.Unlock()
+	time.Local = loc
+	return loc, nil
+}
+
+// TimeLocation returns the currently configured display timezone.
+func TimeLocation() *time.Location {
+	locMu.RLock()
+	loc := displayLoc
+	locMu.RUnlock()
+	if loc == nil {
+		return fallbackDefaultLocation()
+	}
+	return loc
+}
+
+// Timezone returns the name of the currently configured display timezone.
+func Timezone() string {
+	return TimeLocation().String()
+}
+
+// Now returns the current time in the configured display timezone.
+func Now() time.Time {
+	return time.Now().In(TimeLocation())
+}
+
+// FormatTime formats t in the configured display timezone as "2006-01-02 15:04:05".
+func FormatTime(t time.Time) string {
+	return t.In(TimeLocation()).Format("2006-01-02 15:04:05")
+}
 
 // ErrReadOnly is returned when a write operation is attempted in read-only mode.
 var ErrReadOnly = errors.New("当前为只读模式，禁止写操作")
@@ -210,6 +283,8 @@ func toString(v any) string {
 		return t
 	case []byte:
 		return string(t)
+	case time.Time:
+		return FormatTime(t)
 	default:
 		return fmt.Sprintf("%v", t)
 	}
@@ -621,18 +696,20 @@ func startOfDay(t time.Time) time.Time {
 }
 
 func unixTime(ts int64) time.Time {
+	loc := TimeLocation()
 	if ts > 1_000_000_000_000 {
-		return time.UnixMilli(ts)
+		return time.UnixMilli(ts).In(loc)
 	}
-	return time.Unix(ts, 0)
+	return time.Unix(ts, 0).In(loc)
 }
 
 func dateRangeUnix(start, end string) (int64, int64, error) {
-	st, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(start), time.Local)
+	loc := TimeLocation()
+	st, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(start), loc)
 	if err != nil {
 		return 0, 0, fmt.Errorf("开始日期格式不对: %s", start)
 	}
-	en, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(end), time.Local)
+	en, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(end), loc)
 	if err != nil {
 		return 0, 0, fmt.Errorf("结束日期格式不对: %s", end)
 	}

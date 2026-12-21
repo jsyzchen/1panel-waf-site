@@ -150,13 +150,17 @@ func queryInt(r *http.Request, name string, def int) int {
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	now := store.Now()
+	_, offset := now.Zone()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ready":       s.st.Ready(),
 		"read_only":   s.st.ReadOnly,
 		"db_root":     s.st.Root,
 		"sites_ready": s.st.SitesReady(),
 		"sites_dir":   s.st.SitesDir,
-		"now":         time.Now().Format("2006-01-02 15:04:05"),
+		"now":         now.Format("2006-01-02 15:04:05"),
+		"tz":          store.Timezone(),
+		"tz_offset":   offset,
 	})
 }
 
@@ -186,7 +190,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAttackReport(w http.ResponseWriter, r *http.Request) {
-	today := time.Now().Format("2006-01-02")
+	today := store.Now().Format("2006-01-02")
 	start := r.URL.Query().Get("start")
 	end := r.URL.Query().Get("end")
 	if start == "" {
@@ -277,7 +281,7 @@ func (s *Server) handleLogsExport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeCSV(w, "waf-logs-"+time.Now().Format("20060102")+".csv", rows)
+	writeCSV(w, "waf-logs-"+store.Now().Format("20060102")+".csv", rows)
 }
 
 func (s *Server) handleLogsClear(w http.ResponseWriter, r *http.Request) {
@@ -336,7 +340,7 @@ func (s *Server) handleBlocksExport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeCSV(w, "waf-blocks-"+time.Now().Format("20060102")+".csv", rows)
+	writeCSV(w, "waf-blocks-"+store.Now().Format("20060102")+".csv", rows)
 }
 
 func (s *Server) handleBlocksUnblock(w http.ResponseWriter, r *http.Request) {

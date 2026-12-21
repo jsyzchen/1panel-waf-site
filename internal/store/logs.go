@@ -245,7 +245,9 @@ func (s *Store) buildLogItems(d *dims, rows []map[string]any) []LogItem {
 		it.Action = d.val("actions", toInt64(r["action_id"]))
 		it.ActionLabel = actionLabel(it.Action)
 		if it.Time > 0 {
-			it.Localtime = unixTime(it.Time).Format("2006-01-02 15:04:05")
+			it.Localtime = FormatTime(unixTime(it.Time))
+		} else if t, ok := parseWafTime(it.Localtime); ok {
+			it.Localtime = FormatTime(t)
 		}
 		if nl := ngMap[toInt64(r["nginx_log_id"])]; nl != nil {
 			it.Method = d.val("methods", toInt64(nl["method_id"]))

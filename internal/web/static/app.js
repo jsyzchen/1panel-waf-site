@@ -48,7 +48,7 @@ let charts = [];
 let geoPromises = {};
 let geoNameSets = {};
 let refreshTimer = null;
-let appStatus = { ready: true, read_only: false, db_root: '', loaded: false };
+let appStatus = { ready: true, read_only: false, db_root: '', tz: 'Asia/Shanghai', tz_offset: 8 * 3600, loaded: false };
 
 function esc(v) {
   return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
@@ -63,16 +63,27 @@ function pct(v) {
   const n = Number(v || 0);
   return (Math.round(n * 10) / 10) + '%';
 }
-function fmtDate(d) {
+function formatDateInTZ(offsetDays) {
+  const target = new Date(Date.now() - (offsetDays || 0) * 86400 * 1000);
+  const tz = appStatus.tz || 'Asia/Shanghai';
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit'
+    }).formatToParts(target);
+    const get = function (type) {
+      const it = parts.find(function (p) { return p.type === type; });
+      return it ? it.value : '';
+    };
+    const y = get('year'), m = get('month'), d = get('day');
+    if (y && m && d) return y + '-' + m + '-' + d;
+  } catch (e) { /* fall back to numeric offset */ }
+  const offSec = typeof appStatus.tz_offset === 'number' ? appStatus.tz_offset : 8 * 3600;
+  const d = new Date(target.getTime() + offSec * 1000);
   const p = function (n) { return String(n).padStart(2, '0'); };
-  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  return d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate());
 }
-function todayStr() { return fmtDate(new Date()); }
-function daysAgoStr(n) {
-  const d = new Date();
-  d.setDate(d.getDate() - n);
-  return fmtDate(d);
-}
+function todayStr() { return formatDateInTZ(0); }
+function daysAgoStr(n) { return formatDateInTZ(n); }
 
 async function api(url, opts) {
   const res = await fetch(url, opts || {});
@@ -144,7 +155,14 @@ async function ensureStatus() {
   if (appStatus.loaded) return;
   try {
     const s = await api('/api/status');
-    appStatus = { ready: !!s.ready, read_only: !!s.read_only, db_root: s.db_root || '', loaded: true };
+    appStatus = {
+      ready: !!s.ready,
+      read_only: !!s.read_only,
+      db_root: s.db_root || '',
+      tz: s.tz || 'Asia/Shanghai',
+      tz_offset: typeof s.tz_offset === 'number' ? s.tz_offset : 8 * 3600,
+      loaded: true,
+    };
     renderStatusMeta();
   } catch (e) { /* ignore */ }
 }
@@ -836,7 +854,7 @@ async function renderBlocks(params, fromRoute) {
       '<td class="num nowrap">' + esc(it.ip) + '</td>' +
       '<td class="num nowrap">' + esc(it.time) + '</td>' +
       '<td class="nowrap">' + tag + '</td>' +
-      '<td class="num nowrap" title="' + esc(it.expire_at ? ('到期：' + it.expire_at) : '永久') + '">' + esc(it.blocking_display || '-') + '</td>' +
+      '<td class="num nowrap" title="' + esc(it.expire_at ? ('到期：' + it.expire_at) : (it.blocking_display === '永久' ? '永久' : (it.blocking_display || '-'))) + '">' + esc(it.blocking_display || '-') + '</td>' +
       '<td class="nowrap">' + esc(it.location || '-') + '</td>' +
       '<td>' + esc(it.rule || '-') + '</td>' +
       '<td class="ops">' + opLinks + '</td>' +

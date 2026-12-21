@@ -3,7 +3,6 @@ package store
 import (
 	"sort"
 	"strings"
-	"time"
 )
 
 // DayStat mirrors one waf_stat row (one per day).
@@ -82,7 +81,7 @@ func (s *Store) Overview(days, mapDays int) *Overview {
 	}
 	o := &Overview{Trend: make([]DayStat, 0, days), Map: MapData{World: []MapItem{}, China: []MapItem{}}}
 	stats := s.loadWafStat()
-	now := time.Now()
+	now := Now()
 	for i := days - 1; i >= 0; i-- {
 		day := now.AddDate(0, 0, -i).Format("2006-01-02")
 		ds := stats[day]
@@ -118,7 +117,7 @@ func (s *Store) OverviewMap(mapDays int) MapData {
 		return md
 	}
 	defer db.Close()
-	since := startOfDay(time.Now()).AddDate(0, 0, -(mapDays - 1)).Unix()
+	since := startOfDay(Now()).AddDate(0, 0, -(mapDays - 1)).Unix()
 	rows, err := queryRows(db,
 		"SELECT ip_location_id, COUNT(*) AS c FROM attack_logs WHERE time >= ? AND ip_location_id IS NOT NULL GROUP BY ip_location_id", since)
 	if err != nil {

@@ -53,7 +53,7 @@ func TestBasicAuthAndReadOnly(t *testing.T) {
 	req.SetBasicAuth("admin", "secret")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"read_only":true`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"read_only":true`) || !strings.Contains(rec.Body.String(), `"tz":`) || !strings.Contains(rec.Body.String(), `"tz_offset":`) {
 		t.Fatalf("/api/status with auth unexpected: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 
