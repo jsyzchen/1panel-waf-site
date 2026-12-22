@@ -166,7 +166,18 @@ func (s *Server) checkSessionCookie(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(p.User), []byte(s.opts.AuthUser)) == 1
 }
 
-func (s *Server) isAuthenticated(r *http.Request) bool {
+// isWebAuthenticated checks browser page authentication (session cookie only).
+// Keeping browser pages on session cookies ensures that browsers with cached
+// HTTP Basic Auth credentials from earlier versions can still log out cleanly.
+func (s *Server) isWebAuthenticated(r *http.Request) bool {
+	if !s.authEnabled() {
+		return true
+	}
+	return s.checkSessionCookie(r)
+}
+
+// isAPIAuthenticated checks API authentication (session cookie or HTTP Basic Auth).
+func (s *Server) isAPIAuthenticated(r *http.Request) bool {
 	if !s.authEnabled() {
 		return true
 	}
@@ -211,7 +222,9 @@ func safeNextURL(next string) string {
 }
 
 func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
-	if !s.authEnabled() || s.isAuthenticated(r) {
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
+	if !s.authEnabled() || s.isWebAuthenticated(r) {
 		http.Redirect(w, r, safeNextURL(r.URL.Query().Get("next")), http.StatusFound)
 		return
 	}
@@ -221,12 +234,12 @@ func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }
 
 func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !s.authEnabled() {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"auth_enabled":  false,
@@ -235,7 +248,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	authed := s.isAuthenticated(r)
+	authed := s.isAPIAuthenticated(r)
 	user := ""
 	if authed {
 		user = s.opts.AuthUser
@@ -248,6 +261,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !s.authEnabled() {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":           true,
@@ -311,10 +325,12 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",
 		Path:     "/",
+		Expires:  time.Unix(1, 0).UTC(),
 		MaxAge:   -1,
 		HttpOnly: true,
 		Secure:   isHTTPS(r),

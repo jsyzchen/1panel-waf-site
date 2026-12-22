@@ -54,10 +54,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "same-origin")
 
 	if s.authEnabled() && !isPublicPath(r.URL.Path) {
-		if !s.isAuthenticated(r) {
-			if strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			if !s.isAPIAuthenticated(r) {
+				w.Header().Set("Cache-Control", "no-store")
 				writeError(w, http.StatusUnauthorized, "需要登录认证")
-			} else if r.Method == http.MethodGet || r.Method == http.MethodHead {
+				return
+			}
+		} else if !s.isWebAuthenticated(r) {
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Method == http.MethodGet || r.Method == http.MethodHead {
 				target := "/login"
 				if r.URL.Path != "/" && r.URL.Path != "/index.html" && !strings.HasPrefix(r.URL.Path, "/assets/") {
 					target = "/login?next=" + url.QueryEscape(r.URL.RequestURI())
@@ -121,10 +126,13 @@ func (s *Server) routes() {
 			writeError(w, http.StatusNotFound, "not found")
 			return
 		}
-		if r.URL.Path == "/" || r.URL.Path == "/index.html" || r.URL.Path == "/login.html" {
+		switch r.URL.Path {
+		case "/", "/index.html", "/login.html", "/app.js", "/app.css", "/login.js", "/login.css":
 			w.Header().Set("Cache-Control", "no-cache")
-		} else if strings.HasPrefix(r.URL.Path, "/assets/") {
-			w.Header().Set("Cache-Control", "public, max-age=86400")
+		default:
+			if strings.HasPrefix(r.URL.Path, "/assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=86400")
+			}
 		}
 		fileServer.ServeHTTP(w, r)
 	}))
@@ -161,7 +169,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	now := store.Now()
 	_, offset := now.Zone()
 	user := ""
-	if s.authEnabled() && s.isAuthenticated(r) {
+	if s.authEnabled() && s.isAPIAuthenticated(r) {
 		user = s.opts.AuthUser
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

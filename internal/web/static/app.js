@@ -147,6 +147,23 @@ function closeModal() {
   if (root) root.innerHTML = '';
 }
 
+async function doLogout(btn) {
+  if (btn) {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = '退出中...';
+  }
+  clearAutoRefresh();
+  try {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+  } catch (e) { /* ignore */ }
+  window.location.replace('/login');
+}
+
 function renderStatusMeta() {
   const topMeta = document.getElementById('topbar-meta');
   const footMeta = document.getElementById('foot-meta');
@@ -168,16 +185,6 @@ function renderStatusMeta() {
   }
   if (topMeta) {
     topMeta.innerHTML = pills.join('');
-    const logoutBtn = document.getElementById('btn-logout');
-    if (logoutBtn) {
-      logoutBtn.onclick = async function () {
-        logoutBtn.disabled = true;
-        try {
-          await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
-        } catch (e) { /* ignore */ }
-        window.location.href = '/login';
-      };
-    }
   }
   if (footMeta) {
     footMeta.textContent = appStatus.db_root ? ('DB: ' + appStatus.db_root) : '未配置 WAF_DB_DIR';
@@ -1266,6 +1273,16 @@ async function renderSiteLogs(params, fromRoute) {
 
 function init() {
   if (!location.hash) location.hash = '#/overview';
+  const topMeta = document.getElementById('topbar-meta');
+  if (topMeta) {
+    topMeta.addEventListener('click', function (e) {
+      const btn = e.target && e.target.closest ? e.target.closest('#btn-logout') : null;
+      if (btn) {
+        e.preventDefault();
+        doLogout(btn);
+      }
+    });
+  }
   window.addEventListener('hashchange', route);
   window.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeModal(); });
   window.addEventListener('resize', function () { charts.forEach(function (c) { try { c.resize(); } catch (e) { /* ignore */ } }); });

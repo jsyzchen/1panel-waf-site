@@ -148,13 +148,40 @@ func TestWebLoginFlow(t *testing.T) {
 		t.Fatalf("tampered cookie expected 401, got %d", rec.Code)
 	}
 
-	// Logout clears cookie
+	// Logout clears cookie with MaxAge=-1 and Cache-Control: no-store
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest("POST", "/api/auth/logout", nil)
 	req.AddCookie(sess)
 	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("POST /api/auth/logout expected 200 with no-store, got %d cache=%q", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+	var cleared *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			cleared = c
+			break
+		}
+	}
+	if cleared == nil || cleared.MaxAge >= 0 || cleared.Value != "" {
+		t.Fatalf("expected cleared session cookie, got %+v", cleared)
+	}
+
+	// Browser with cached Basic Auth header (no session cookie) still sees /login and redirects from /
+	// so clicking logout cannot get bounced back into the dashboard.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/login", nil)
+	req.SetBasicAuth("admin", "secret123")
+	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/auth/logout expected 200, got %d", rec.Code)
+		t.Fatalf("GET /login with cached Basic Auth only expected 200, got %d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/", nil)
+	req.SetBasicAuth("admin", "secret123")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/login" {
+		t.Fatalf("GET / with Basic Auth only expected 302 -> /login, got %d loc=%q", rec.Code, rec.Header().Get("Location"))
 	}
 
 	// Open redirect prevention
